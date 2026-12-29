@@ -742,7 +742,7 @@ function renderHeader() {
       return '<button class="nav-btn' + (isActive?' active':'') + '" onclick="openTab(\'' + id + '\')">' + esc(lbl) + '</button>';
     }).join('');
     act.innerHTML = '<span class="pill pill-amber">' + esc(roleTag) + '</span>' +
-      (st.role === 'admin' ? '<button class="btn btn-outline btn-sm" onclick="exportJsonBackup()">Backup JSON</button>' : '') +
+      (st.role === 'admin' ? '<button class="btn btn-outline btn-sm" onclick="downloadStandaloneHtml()">Unduh HTML</button><button class="btn btn-outline btn-sm" onclick="exportJsonBackup()">Backup JSON</button>' : '') +
       '<button class="btn btn-red btn-sm" onclick="logoutStaff()">Keluar</button>';
   } else {
     nav.innerHTML = '';
@@ -754,21 +754,29 @@ window.logoutStaff = function() {
   S.staffSession = null;
   S.adminScope = { type: 'all', value: '' };
   S.view = 'student';
+  clearStaffUiState();
+  syncParentUnloadGuard();
   render();
 };
 
 window.openTab = function(id) {
-  if (id === 'editor') { S.editExam = makeBlankExam(); S.editReturn = 'bank'; }
+  if (id === 'editor') { S.editExam = makeBlankExam(); S.editReturn = 'bank'; S.editorDirty = false; }
   if (id === 'roster' && S.staffSession && S.staffSession.role === 'guru_kelas') {
     S.rosterClass = S.staffSession.assignedClass;
   }
-  S.view = id; render();
+  S.view = id;
+  saveStaffUiState();
+  syncParentUnloadGuard();
+  render();
 };
 
 window.openNewExamEditor = function(returnView) {
   S.editExam = makeBlankExam();
   S.editReturn = returnView || 'bank';
+  S.editorDirty = false;
   S.view = 'editor';
+  saveStaffUiState();
+  syncParentUnloadGuard();
   render();
 };
 
@@ -801,16 +809,38 @@ function renderStudentPortal() {
   const activeExams = DB.exams.filter(e => e.status === 'aktif' && String(e.targetClass || '').trim().toUpperCase() === curCls);
   const subMap = getLocalSubmittedMap();
   const pendingList = getPendingSubmits();
+  const activePtr = getActiveExamPointer();
+  let resumeBannerHtml = '';
+  if (activePtr) {
+    const ptrDraft = loadExamDraft(activePtr.examId, activePtr.studentId);
+    const ptrEx = DB.exams.find(e => e.id === activePtr.examId) || null;
+    if (ptrDraft) {
+      const ptrSch = ptrEx ? getSchedInfo(ptrEx) : { state: 'open', eMs: null };
+      const effEndMs = ptrDraft.endMs ? (ptrSch.eMs !== null ? Math.min(ptrDraft.endMs, ptrSch.eMs) : ptrDraft.endMs) : null;
+      const remSec = effEndMs !== null ? Math.max(0, Math.floor((effEndMs - Date.now()) / 1000)) : null;
+      const expired = (remSec !== null && remSec <= 0) || ptrSch.state === 'closed';
+      const ansCount = ptrEx ? countDraftAnswered(ptrEx, ptrDraft) : Object.keys(ptrDraft.answers || {}).length;
+      const totQ = ptrEx ? ptrEx.questions.length : (Array.isArray(ptrDraft.qOrder) ? ptrDraft.qOrder.length : 0);
+      resumeBannerHtml = '<div class="card row" style="background:' + (expired ? '#fffbeb;border-color:#f59e0b' : '#ecfdf5;border-color:#10b981') + ';padding:14px 18px">' +
+        '<div><div class="gap" style="margin-bottom:4px"><span class="pill ' + (expired ? 'pill-amber' : 'pill-green') + '">' + (expired ? 'Waktu Habis · Jawaban Aman' : 'Sesi Ujian Tersimpan') + '</span>' +
+        (totQ ? '<span class="pill">' + ansCount + '/' + totQ + ' soal dijawab</span>' : '') +
+        (remSec !== null && !expired ? '<span class="pill pill-amber">Sisa ' + formatRemainTime(remSec) + '</span>' : '') + '</div>' +
+        '<div style="font-size:14px;font-weight:700;color:#0f172a">' + esc(activePtr.studentName || 'Peserta') + ' (Kelas ' + esc(activePtr.cls || '') + ') — ' + esc(activePtr.examTitle || (ptrEx ? ptrEx.title : 'Ujian Aktif')) + '</div>' +
+        '<div class="muted" style="font-size:12px;margin-top:2px">' + (expired ? 'Waktu pengerjaan telah berakhir, namun seluruh jawaban Anda tersimpan aman dan siap dikumpulkan.' : 'Terputus atau ter-logout? Seluruh jawaban dan posisi soal Anda aman tersimpan. Klik tombol di samping untuk langsung melanjutkan.') + '</div></div>' +
+        '<button class="btn ' + (expired ? 'btn-amber' : 'btn-green') + '" onclick="resumeActiveExamSession()">' + (expired ? 'Kumpulkan Jawaban Tersimpan' : 'Lanjutkan Ujian Sekarang →') + '</button></div>';
+    }
+  }
 
   return '<div class="hero"><div class="hero-wrap">' + (SEED.schoolLogo ? '<img class="hero-logo" src="' + esc(SEED.schoolLogo) + '" alt="Logo ' + esc(SEED.schoolName) + '" />' : '') + '<div><p style="margin:0;font-size:12px;color:#cde6df;font-weight:700">' + esc(SEED.schoolName) + ' · ' + esc(SEED.schoolYear) + '</p>' +
     '<h1 style="color:#f5fbf9;margin:0">Portal Resmi Asesmen SDN 011 Sangatta Selatan</h1></div></div></div>' +
+    resumeBannerHtml +
     (pendingList.length ? '<div class="card row" style="background:#fffbeb;border-color:#f59e0b;padding:12px 16px"><span style="font-size:13px;color:#78350f"><strong>' + pendingList.length + ' jawaban</strong> tersimpan di perangkat ini dan belum terkirim ke server.</span><button class="btn btn-amber btn-sm" onclick="retryPendingSubmits()">Kirim Ulang ke Server</button></div>' : '') +
     '<div class="grid-2">' +
     '<div class="card"><h2>Identitas Peserta</h2>' +
     '<div class="field"><label>1. Pilih Kelas</label><select onchange="onStudentClassChange(this.value)">' +
     SEED.classes.map(c => '<option value="' + c + '"' + (S.stuClass===c?' selected':'') + '>Kelas ' + c + '</option>').join('') +
     '</select></div>' +
-    '<div class="field"><label>2. Pilih Nama Siswa</label><select onchange="S.stuId=this.value;render()"><option value="">-- Pilih Nama Anda --</option>' +
+    '<div class="field"><label>2. Pilih Nama Siswa</label><select onchange="onStudentSelectChange(this.value)"><option value="">-- Pilih Nama Anda --</option>' +
     roster.students.map(s => '<option value="' + esc(s.id) + '"' + (S.stuId===s.id?' selected':'') + '>' + esc(s.name) + '</option>').join('') +
     '</select></div>' +
     (roster.students.length === 0 ? '<p class="muted" style="color:#b45309;font-size:12px;margin:4px 0 6px">Belum ada daftar siswa Kelas ' + esc(S.stuClass) + ' di server. Admin/Wali Kelas silakan login Google lalu simpan Roster.</p>' : '') +
@@ -823,26 +853,46 @@ function renderStudentPortal() {
         const key = ex.id + '__' + stu.id;
         const done = DB.results.find(r => r.examId === ex.id && r.studentId === stu.id) || subMap[key] || null;
         const sch = getSchedInfo(ex);
-        const locked = !done && (sch.state === 'upcoming' || sch.state === 'closed');
+        const draft = !done ? loadExamDraft(ex.id, stu.id) : null;
+        const effEndMs = (draft && draft.endMs) ? (sch.eMs !== null ? Math.min(draft.endMs, sch.eMs) : draft.endMs) : null;
+        const remSec = effEndMs !== null ? Math.max(0, Math.floor((effEndMs - Date.now()) / 1000)) : null;
+        const draftExpired = Boolean(draft && ((remSec !== null && remSec <= 0) || sch.state === 'closed'));
+        const draftActive = Boolean(draft && !draftExpired && sch.state !== 'upcoming');
+        const locked = !done && !draft && (sch.state === 'upcoming' || sch.state === 'closed');
+        const draftAns = draft ? countDraftAnswered(ex, draft) : 0;
         return '<div class="q-card row"><div><p class="muted" style="margin:0"><strong style="color:#b45309">' + esc(ex.subject) + '</strong> · ' + ex.duration + ' mnt · ' + ex.questions.length + ' soal' + (ex.token?' · Pakai Token':'') + '</p><strong>' + esc(ex.title) + '</strong>' +
           ((ex.scheduleStart || ex.scheduleEnd) ? '<div style="margin-top:4px"><span class="pill" style="' + schedPillStyle(sch.state) + '">Jadwal: ' + esc(sch.rangeText) + '</span></div>' : '') +
           (done ? '<p style="margin:4px 0 0;font-size:12px;color:#047857;font-weight:700">Selesai · Skor: ' + done.score + '/100 (Poin ' + done.earnedPoints + '/' + done.maxPoints + ')' + (done.pending ? ' · Menunggu sinkron server' : '') + '</p>' : '') +
+          (draftActive ? '<p style="margin:4px 0 0;font-size:12px;color:#047857;font-weight:700">Sedang dikerjakan · ' + draftAns + '/' + ex.questions.length + ' soal tersimpan' + (remSec !== null ? ' · Sisa ' + formatRemainTime(remSec) : '') + '</p>' : '') +
+          (draftExpired ? '<p style="margin:4px 0 0;font-size:12px;color:#b45309;font-weight:700">Waktu habis · ' + draftAns + '/' + ex.questions.length + ' soal tersimpan siap dikumpulkan</p>' : '') +
           (locked ? '<p style="margin:4px 0 0;font-size:12px;font-weight:700;color:' + (sch.state==='upcoming'?'#b45309':'#be123c') + '">' + esc(sch.detail) + '</p>' : '') +
-          '</div><div>' + (done ? '<span class="pill pill-green">Sudah Dikerjakan</span>' : locked ? '<button class="btn btn-outline" disabled style="opacity:.65;cursor:not-allowed">' + esc(sch.label) + '</button>' : '<button class="btn btn-primary" onclick="beginStudentExam(\'' + esc(ex.id) + '\')">Mulai Ujian</button>') + '</div></div>';
+          '</div><div>' + (done
+            ? '<span class="pill pill-green">Sudah Dikerjakan</span>'
+            : draftExpired
+              ? '<button class="btn btn-amber" onclick="beginStudentExam(\'' + esc(ex.id) + '\')">Kumpulkan Jawaban</button>'
+              : draftActive
+                ? '<button class="btn btn-green" onclick="beginStudentExam(\'' + esc(ex.id) + '\')">Lanjutkan Ujian</button>'
+                : locked
+                  ? '<button class="btn btn-outline" disabled style="opacity:.65;cursor:not-allowed">' + esc(sch.label) + '</button>'
+                  : '<button class="btn btn-primary" onclick="beginStudentExam(\'' + esc(ex.id) + '\')">Mulai Ujian</button>') + '</div></div>';
       }).join('')) +
     '</div></div>';
 }
 
 const MAX_VIOL = 3;
-let stWasFs = false, stLastViolTs = 0, stSecToast = '';
+let stWasFs = false, stLastViolTs = 0, stResumeGraceUntil = 0, stSecToast = '';
 window.enterExamFs = function() { try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{}); } catch(e){} };
 window.exitExamFs = function() { try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(()=>{}); } catch(e){} };
 window.toggleExamFs = function() { if (document.fullscreenElement) window.exitExamFs(); else window.enterExamFs(); };
 function showStSecToast(msg) { stSecToast = msg; if (S.view === 'exam') render(); setTimeout(() => { if (stSecToast === msg) { stSecToast = ''; if (S.view === 'exam') render(); } }, 3200); }
 function triggerStViol(reason) {
-  if (S.view !== 'exam' || !S.examSession) return;
-  const now = Date.now(); if (now - stLastViolTs < 1500) return; stLastViolTs = now;
+  if (S.view !== 'exam' || !S.examSession || S.examSession._submitting) return;
+  const now = Date.now();
+  if (now < stResumeGraceUntil) return;
+  if (now - stLastViolTs < 1500) return;
+  stLastViolTs = now;
   S.examSession.tabSwitchCount = (S.examSession.tabSwitchCount || 0) + 1;
+  saveExamDraft(true);
   const cnt = S.examSession.tabSwitchCount;
   if (cnt >= MAX_VIOL) {
     S.modal = { type:'violation', count: cnt, reason: reason + ' — Batas pelanggaran tercapai, ujian dikumpulkan otomatis.' };
@@ -853,8 +903,31 @@ function triggerStViol(reason) {
     render();
   }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && S.view === 'exam') triggerStViol('Terdeteksi berpindah tab atau meminimalkan jendela ujian.'); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && S.view === 'exam' && S.examSession && !S.examSession._submitting) {
+    saveExamDraft(true);
+    triggerStViol('Terdeteksi berpindah tab atau meminimalkan jendela ujian.');
+  }
+});
 window.addEventListener('blur', () => { if (S.view === 'exam') triggerStViol('Terdeteksi meninggalkan jendela ujian atau membuka aplikasi lain.'); });
+window.addEventListener('beforeunload', (e) => {
+  if (S.view === 'exam' && S.examSession && !S.examSession._submitting) {
+    saveExamDraft(true);
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
+  if (S.view === 'editor' && S.editorDirty) {
+    saveEditorDraft();
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (S.view === 'exam' && S.examSession && !S.examSession._submitting) saveExamDraft(true);
+  else if (S.view === 'editor' && S.editorDirty) saveEditorDraft();
+});
 document.addEventListener('fullscreenchange', () => {
   const act = Boolean(document.fullscreenElement);
   if (stWasFs && !act && S.view === 'exam') triggerStViol('Terdeteksi keluar dari mode Layar Penuh (Fullscreen).');
@@ -872,40 +945,138 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-window.beginStudentExam = function(examId) {
+async function submitSavedDraftOnTimeout(ex, stu, cls, draft) {
+  let earned = 0, max = 0, correctCount = 0;
+  const qScores = {};
+  const answers = (draft && draft.answers) ? draft.answers : {};
+  ex.questions.forEach((q, i) => {
+    const g = gradeQ(q, answers[i]);
+    earned += g.earned; max += g.max; if (g.full) correctCount++;
+    qScores[String(i)] = g.earned;
+  });
+  earned = Math.round(earned * 10) / 10; max = Math.max(1, max);
+  const score = Math.min(100, Math.round((earned / max) * 100));
+  const spentMs = (draft && draft.startMs && draft.endMs) ? Math.max(1000, draft.endMs - draft.startMs) : (ex.duration * 60 * 1000);
+  const res = {
+    id: ex.id + '__' + stu.id,
+    examId: ex.id, examTitle: ex.title, studentId: stu.id,
+    studentName: stu.name, studentClass: cls, subject: ex.subject,
+    score, correctCount, totalQuestions: ex.questions.length,
+    earnedPoints: earned, maxPoints: max, questionScores: qScores,
+    needsManualReview: false, tabSwitchCount: Math.min(20, (draft && draft.tabSwitchCount) || 0),
+    durationSpentSec: Math.min(86400, Math.max(1, Math.round(spentMs / 1000))),
+    studentAnswers: answers,
+    completedAtDisplay: new Date().toLocaleString('id-ID'),
+    status: 'submitted'
+  };
+  DB.results = DB.results.filter(r => r.id !== res.id);
+  DB.results.push(res);
+  saveStore();
+  clearExamDraft(ex.id, stu.id);
+  let cloudNote = '';
+  if (window.FB_BRIDGE && window.FB_BRIDGE.ready) {
+    const out = await window.FB_BRIDGE.submitResult(res);
+    if (out.ok) {
+      markLocalSubmitted(res, false);
+      cloudNote = '\nJawaban tersimpan telah dikirim ke server Firebase.';
+    } else if (out.duplicate) {
+      markLocalSubmitted(res, false);
+      cloudNote = '\nCatatan: Jawaban Anda sebelumnya sudah tercatat di server.';
+    } else {
+      markLocalSubmitted(res, true);
+      queuePendingSubmit(res);
+      cloudNote = '\nKoneksi terputus — jawaban aman di perangkat ini. Klik "Kirim Ulang ke Server" saat online.';
+    }
+  } else {
+    markLocalSubmitted(res, false);
+  }
+  S.examSession = null; S.view = 'student';
+  syncParentUnloadGuard();
+  S.modal = { type:'alert', title:'Waktu Ujian Habis — Jawaban Dikumpulkan', msg:'Waktu pengerjaan telah berakhir, namun seluruh jawaban yang sudah dikerjakan tetap aman dan telah dikumpulkan otomatis.\n\nPeserta: ' + res.studentName + ' (' + res.studentClass + ')\nSkor: ' + res.score + ' / 100 (Poin: ' + res.earnedPoints + ' / ' + res.maxPoints + ')' + cloudNote };
+  render();
+}
+
+window.resumeActiveExamSession = async function() {
+  const ptr = getActiveExamPointer();
+  if (!ptr) { render(); return; }
+  S.stuClass = ptr.cls || S.stuClass;
+  S.stuId = ptr.studentId || S.stuId;
+  const hasEx = DB.exams.some(e => e.id === ptr.examId);
+  const roster = DB.rosters.find(r => String(r.className || '').trim().toUpperCase() === String(S.stuClass || '').trim().toUpperCase());
+  const hasStu = roster && roster.students.some(s => s.id === S.stuId);
+  if ((!hasEx || !hasStu) && window.FB_BRIDGE && window.FB_BRIDGE.ready) {
+    await window.cloudLoadStudentClass(S.stuClass, true);
+  }
+  await window.beginStudentExam(ptr.examId);
+};
+
+window.beginStudentExam = async function(examId) {
   const ex = DB.exams.find(e => e.id === examId);
-  const roster = DB.rosters.find(r => r.className === S.stuClass);
+  const curCls = String(S.stuClass || '6A').trim().toUpperCase();
+  const roster = DB.rosters.find(r => String(r.className || '').trim().toUpperCase() === curCls);
   const stu = roster && roster.students.find(s => s.id === S.stuId);
   if (!ex || !stu) return;
+  const subMap = getLocalSubmittedMap();
+  const existingDone = DB.results.find(r => r.examId === ex.id && r.studentId === stu.id) || subMap[ex.id + '__' + stu.id];
+  if (existingDone) {
+    clearExamDraft(ex.id, stu.id);
+    S.modal = { type:'alert', title:'Sudah Dikerjakan', msg:'Anda sudah mengumpulkan ujian "' + ex.title + '".' };
+    render(); return;
+  }
+  let draft = loadExamDraft(ex.id, stu.id);
+  if (!draft && window.FB_BRIDGE && window.FB_BRIDGE.ready && window.FB_BRIDGE.loadExamDraftCloud) {
+    try {
+      const cDraft = await window.FB_BRIDGE.loadExamDraftCloud(ex.id, stu.id);
+      if (cDraft && cDraft.startMs) {
+        draft = cDraft;
+        try { localStorage.setItem(DRAFT_PREFIX + ex.id + '__' + stu.id, JSON.stringify(draft)); } catch (e) {}
+      }
+    } catch (e) {}
+  }
   const sch = getSchedInfo(ex);
-  if (sch.state === 'upcoming' || sch.state === 'closed') {
+  if (sch.state === 'upcoming') {
     S.modal = { type:'alert', title: sch.label, msg: sch.detail };
     renderModal(); return;
-  }
-  if (ex.token) {
-    const inp = prompt('Masukkan token ujian untuk "' + ex.title + '":');
-    if (!inp || inp.trim().toUpperCase() !== ex.token.toUpperCase()) { alert('Token tidak sesuai.'); return; }
   }
   const nowMs = Date.now();
   const durEndMs = nowMs + ex.duration * 60 * 1000;
   const finalEndMs = sch.eMs !== null ? Math.min(durEndMs, sch.eMs) : durEndMs;
-  const draft = loadExamDraft(ex.id, stu.id);
+  if (draft && draft.endMs) {
+    const effEndMs = sch.eMs !== null ? Math.min(draft.endMs, sch.eMs) : draft.endMs;
+    if (effEndMs <= nowMs || sch.state === 'closed') {
+      await submitSavedDraftOnTimeout(ex, stu, S.stuClass, draft);
+      return;
+    }
+  } else if (sch.state === 'closed') {
+    S.modal = { type:'alert', title: sch.label, msg: sch.detail };
+    renderModal(); return;
+  }
+  if (ex.token && !(draft && draft.tokenVerified)) {
+    const inp = prompt('Masukkan token ujian untuk "' + ex.title + '":');
+    if (!inp || inp.trim().toUpperCase() !== ex.token.toUpperCase()) { alert('Token tidak sesuai.'); return; }
+  }
   const rightOrders = (draft && draft.rightOrders) ? draft.rightOrders : {};
   if (!draft || !draft.rightOrders) {
     ex.questions.forEach((q,i) => { if (q.type==='menjodohkan' && q.pairs) rightOrders[i] = shuffle(q.pairs.map(p=>p.id)); });
   }
+  const savedIdx = (draft && typeof draft.idx === 'number') ? Math.min(Math.max(0, ex.questions.length - 1), Math.max(0, draft.idx)) : 0;
+  const resolvedEndMs = (draft && draft.endMs && draft.endMs > nowMs) ? Math.min(draft.endMs, sch.eMs !== null ? sch.eMs : draft.endMs) : finalEndMs;
+  if (S.examSession && S.examSession.timerId) clearInterval(S.examSession.timerId);
+  stWasFs = false;
+  stResumeGraceUntil = Date.now() + 2500;
   S.examSession = {
-    exam: ex, student: stu, cls: S.stuClass, idx: 0,
+    exam: ex, student: stu, cls: S.stuClass, idx: savedIdx,
+    tokenVerified: true,
     answers: (draft && draft.answers) ? draft.answers : {},
     doubts: (draft && draft.doubts) ? draft.doubts : {},
     tabSwitchCount: (draft && typeof draft.tabSwitchCount === 'number') ? draft.tabSwitchCount : 0,
     qOrder: (draft && Array.isArray(draft.qOrder) && draft.qOrder.length === ex.questions.length) ? draft.qOrder : (ex.shuffleQuestions ? shuffle(ex.questions.map((_,i)=>i)) : ex.questions.map((_,i)=>i)),
     rightOrders, activeLeft: null,
     startMs: (draft && draft.startMs) ? draft.startMs : nowMs,
-    endMs: (draft && draft.endMs && draft.endMs > nowMs) ? Math.min(draft.endMs, sch.eMs !== null ? sch.eMs : draft.endMs) : finalEndMs,
+    endMs: resolvedEndMs,
     timerId: null
   };
-  saveExamDraft();
+  saveExamDraft(true);
   window.enterExamFs();
   S.examSession.timerId = setInterval(() => {
     if (!S.examSession) return;
@@ -914,7 +1085,17 @@ window.beginStudentExam = function(examId) {
     if (el) el.textContent = String(Math.floor(rem/3600)).padStart(2,'0') + ':' + String(Math.floor((rem%3600)/60)).padStart(2,'0') + ':' + String(rem%60).padStart(2,'0');
     if (rem <= 0) submitExamSession();
   }, 1000);
-  S.view = 'exam'; render();
+  S.view = 'exam';
+  syncParentUnloadGuard();
+  render();
+};
+
+window.goToExamQuestion = function(newIdx) {
+  if (!S.examSession) return;
+  const max = Math.max(0, S.examSession.exam.questions.length - 1);
+  S.examSession.idx = Math.min(max, Math.max(0, newIdx));
+  saveExamDraft();
+  render();
 };
 
 window.submitExamSession = async function() {
@@ -965,6 +1146,7 @@ window.submitExamSession = async function() {
     markLocalSubmitted(res, false);
   }
   S.examSession = null; S.view = 'student';
+  syncParentUnloadGuard();
   S.modal = { type:'alert', title:'Ujian Selesai!', msg:'Peserta: ' + res.studentName + ' (' + res.studentClass + ')\nSkor: ' + res.score + ' / 100 (Poin: ' + res.earnedPoints + ' / ' + res.maxPoints + ')\nSemua jenis soal termasuk Isian & Uraian telah dikoreksi otomatis.' + cloudNote };
   render();
 };
@@ -1023,20 +1205,20 @@ function renderExamSession() {
   return (!isFs ? '<div class="card row" style="background:#fffbeb;border-color:#f59e0b;padding:12px 16px"><span style="font-size:13px;color:#78350f"><strong>Mode Ujian Aman:</strong> Aktifkan <strong>Layar Penuh</strong> untuk menghindari peringatan anti-nyontek (' + viol + '/' + MAX_VIOL + ').</span><button class="btn btn-amber btn-sm" onclick="enterExamFs()">Aktifkan Layar Penuh</button></div>' : '') +
     (stSecToast ? '<div class="card" style="background:#fff1f2;border-color:#fb7185;color:#881337;font-size:13px;font-weight:700;padding:11px 16px">⚠ ' + esc(stSecToast) + '</div>' : '') +
     '<div class="exam-split">' +
-    '<div class="card" style="user-select:none;margin-bottom:0"><div class="row" style="margin-bottom:10px"><div class="gap"><span class="pill">Soal '+(ses.idx+1)+'/'+ses.exam.questions.length+'</span><span class="pill pill-amber">'+esc(TYPE_META[q.type].label)+'</span><span class="pill">Bobot '+q.points+'</span></div><span class="muted">'+esc(ses.student.name)+' · '+esc(ses.cls)+'</span></div>' +
+    '<div class="card" style="user-select:none;margin-bottom:0"><div class="row" style="margin-bottom:10px"><div class="gap"><span class="pill">Soal '+(ses.idx+1)+'/'+ses.exam.questions.length+'</span><span class="pill pill-amber">'+esc(TYPE_META[q.type].label)+'</span><span class="pill">Bobot '+q.points+'</span><span class="pill pill-green">Tersimpan Otomatis</span></div><span class="muted">'+esc(ses.student.name)+' · '+esc(ses.cls)+'</span></div>' +
     '<div style="font-size:16px;font-weight:600;margin-bottom:14px;white-space:pre-line;line-height:1.7">'+renderRichText(q.question)+'</div>' +
     (q.imageUrl?'<div style="text-align:center;margin-bottom:14px"><img src="'+esc(q.imageUrl)+'" style="max-height:280px;max-width:100%;border-radius:10px;border:1px solid #e2e8f0" /></div>':'') +
     (q.chart?renderChartSvg(q.chart):'') +
     '<div style="user-select:text">' + body + '</div>' +
     '<div class="row" style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0">' +
-    '<button class="btn btn-outline" '+(ses.idx===0?'disabled':'')+' onclick="S.examSession.idx--;render()">← Sebelumnya</button>' +
+    '<button class="btn btn-outline" '+(ses.idx===0?'disabled':'')+' onclick="goToExamQuestion('+(ses.idx-1)+')">← Sebelumnya</button>' +
     '<button class="btn btn-amber" onclick="S.examSession.doubts['+oi+']=!S.examSession.doubts['+oi+'];saveExamDraft();render()">'+(ses.doubts[oi]?'Hapus Ragu':'Ragu-Ragu')+'</button>' +
-    (ses.idx<ses.exam.questions.length-1?'<button class="btn btn-primary" onclick="S.examSession.idx++;render()">Berikutnya →</button>':'<button class="btn btn-green" onclick="if(confirm(\'Kumpulkan jawaban sekarang?\')) submitExamSession()">Kumpulkan</button>') +
+    (ses.idx<ses.exam.questions.length-1?'<button class="btn btn-primary" onclick="goToExamQuestion('+(ses.idx+1)+')">Berikutnya →</button>':'<button class="btn btn-green" onclick="if(confirm(\'Kumpulkan jawaban sekarang?\')) submitExamSession()">Kumpulkan</button>') +
     '</div></div>' +
     '<aside class="card nav-card" style="margin-bottom:0">' +
     '<h3 class="nav-title">PILIH NOMOR SOAL</h3>' +
     '<div class="nav-grid">' +
-    ses.qOrder.map((oIdx,dIdx)=>'<button class="nav-num'+(dIdx===ses.idx?' cur':'')+(ses.doubts[oIdx]?' dbt':isAnswered(ses.exam.questions[oIdx],ses.answers[oIdx])?' ans':'')+'" onclick="S.examSession.idx='+dIdx+';render()">'+(dIdx+1)+'</button>').join('') +
+    ses.qOrder.map((oIdx,dIdx)=>'<button class="nav-num'+(dIdx===ses.idx?' cur':'')+(ses.doubts[oIdx]?' dbt':isAnswered(ses.exam.questions[oIdx],ses.answers[oIdx])?' ans':'')+'" onclick="goToExamQuestion('+dIdx+')">'+(dIdx+1)+'</button>').join('') +
     '</div>' +
     '<div class="nav-legend">' +
     '<div class="nav-legend-row"><span class="nav-legend-lbl"><span class="nav-swatch" style="background:#059669"></span>Dijawab</span><span class="nav-cnt">'+ansCnt+'</span></div>' +
@@ -1070,6 +1252,7 @@ window.setAdminScope = function(val) {
   else if (val.startsWith('kelas:')) { const c = val.slice(6); S.adminScope = { type:'kelas', value:c }; S.rekapClass = c; }
   else if (val.startsWith('mapel:')) { const m = val.slice(6); S.adminScope = { type:'mapel', value:m }; S.rekapClass = 'all'; }
   S.analysisExamId = '';
+  saveStaffUiState();
   render();
 };
 
@@ -1088,6 +1271,7 @@ function renderDashboard() {
   const isCloudStaff = isGoogleCloudStaff();
   const isCloudAdmin = Boolean(isCloudStaff && S.staffSession.role === 'admin');
   return renderAdminScopeBar() +
+    renderEditorDraftBanner() +
     '<div class="card row"><div><div class="gap" style="margin-bottom:4px"><span class="pill pill-amber">' + esc(st.label) + '</span></div><h1>Dashboard Pengelolaan SAS / TKA</h1><p class="muted" style="margin:0">' + esc(scopeDesc) + '</p></div>' +
     '<div class="gap"><button class="btn btn-primary" onclick="openNewExamEditor(\'dashboard\')">+ Buat / Import Soal</button><button class="btn btn-outline" onclick="openTab(\'bank\')">Bank Soal</button><button class="btn btn-outline" onclick="openTab(\'rekap\')">Rekap & Analisis</button>' +
     (isCloudStaff ? '<button class="btn btn-outline" onclick="cloudRefreshStaffData()">Segarkan Data</button>' : '') +
@@ -1122,6 +1306,7 @@ function renderBankSoal() {
   S.bankExpanded = S.bankExpanded || {};
 
   return renderAdminScopeBar() +
+    renderEditorDraftBanner() +
     '<div class="card row"><div><div class="gap" style="margin-bottom:4px"><span class="pill pill-amber">' + esc(st.label) + '</span></div><h1>Bank Soal &amp; Jadwal Ujian</h1><p class="muted" style="margin:0">Total ' + exList.length + ' paket soal (' + totalQ + ' butir soal). Klik <strong>Edit Soal</strong> untuk menyunting butir soal atau <strong>Atur Jadwal</strong> untuk menentukan waktu pelaksanaan.</p></div>' +
     '<div class="gap"><button class="btn btn-primary" onclick="openNewExamEditor(\'bank\')">+ Buat / Import Soal Baru</button></div></div>' +
     '<div class="card" style="padding:14px 18px"><div class="row"><input type="text" style="max-width:380px" value="' + esc(S.bankSearch || '') + '" oninput="S.bankSearch=this.value;render()" placeholder="Cari judul paket, mapel, atau isi soal..." /><span class="muted">Menampilkan ' + filtered.length + ' paket</span></div></div>' +
@@ -1211,7 +1396,7 @@ window.toggleExStatus = async function(id) {
     }
   }
 };
-window.startEditEx = function(id, retView) { const ex=DB.exams.find(e=>e.id===id); if(ex && isExamInScope(ex, effectiveStaff())){ S.editExam=JSON.parse(JSON.stringify(ex)); S.editReturn = retView || 'bank'; S.view='editor'; render(); } };
+window.startEditEx = function(id, retView) { const ex=DB.exams.find(e=>e.id===id); if(ex && isExamInScope(ex, effectiveStaff())){ S.editExam=JSON.parse(JSON.stringify(ex)); S.editReturn = retView || 'bank'; S.editorDirty = false; S.view='editor'; saveStaffUiState(); syncParentUnloadGuard(); render(); } };
 window.deleteEx = async function(id) {
   const ex = DB.exams.find(e => e.id === id);
   if (ex && isExamInScope(ex, effectiveStaff()) && confirm('Hapus paket soal ini?')) {
@@ -1249,7 +1434,7 @@ function renderEditor() {
       return '<button type="button" class="btn btn-sm ' + (act?'btn-primary':'btn-outline') + '" onclick="toggleOfflineTargetClass(\'' + c + '\')">' + (act?'✓ ':'') + c + '</button>';
     }).join('') + '</div></div>'
   ) : '';
-  return '<div class="card"><div class="row" style="margin-bottom:12px"><h1>' + (ex.id?'Edit Paket &amp; Butir Soal':'Buat / Import Paket Soal TKA') + '</h1><div class="gap"><button class="btn btn-outline" onclick="S.view=\'' + backTarget + '\';render()">Kembali</button><button class="btn btn-primary" onclick="saveEditorExam()">' + (!ex.id && ex.targetClasses.length > 1 ? 'Simpan ke ' + ex.targetClasses.length + ' Kelas' : 'Simpan Paket') + '</button></div></div>' +
+  return '<div class="card"><div class="row" style="margin-bottom:12px"><div class="gap"><h1 style="margin:0">' + (ex.id?'Edit Paket &amp; Butir Soal':'Buat / Import Paket Soal TKA') + '</h1><span class="pill pill-green">Draft Tersimpan Otomatis</span></div><div class="gap"><button class="btn btn-outline" onclick="openTab(\'' + backTarget + '\')">Kembali</button><button class="btn btn-primary" onclick="saveEditorExam()">' + (!ex.id && ex.targetClasses.length > 1 ? 'Simpan ke ' + ex.targetClasses.length + ' Kelas' : 'Simpan Paket') + '</button></div></div>' +
     '<div class="grid-3">' +
     '<div class="field"><label>Judul Paket</label><input type="text" value="'+esc(ex.title)+'" oninput="S.editExam.title=this.value" placeholder="Contoh: SAS ' + esc(ex.subject) + ' Kelas 3" /></div>' +
     '<div class="field"><label>Mata Pelajaran' + (lockSubj ? ' (Terkunci)' : '') + '</label><select ' + (lockSubj?'disabled':'') + ' onchange="S.editExam.subject=this.value">' + SEED.subjects.map(s=>'<option'+(ex.subject===s?' selected':'')+'>'+esc(s)+'</option>').join('') + '</select></div>' +
@@ -1268,7 +1453,7 @@ function renderEditor() {
     '<button class="btn btn-outline btn-sm" onclick="S.modal={type:\'paste\'};renderModal()">Tempel Teks Soal</button>' +
     '</div><p class="muted" style="margin:0">Mendukung gambar otomatis dari Word, <code>Gambar: URL</code>, <code>Grafik: bar | Judul | A=10, B=20</code>, Matematika <code>$\\frac{1}{2}$</code>, Huruf Arab <code>[AR]...[/AR]</code>, dan tag <code>[PG]</code>, <code>[PGK]</code>, <code>[BS]</code>, <code>[JODOH]</code>, <code>[ISIAN]</code>, <code>[URAIAN]</code>.</p></div>' +
     '<div class="card"><div class="row" style="margin-bottom:12px"><h2>Daftar Butir Soal (' + ex.questions.length + ')</h2><div class="gap">' +
-    ALL_TYPES.map(t => '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions.push(makeBlankQuestion(\''+t+'\',S.editExam.questions.length+1));render()">+ ' + TYPE_META[t].short + '</button>').join('') +
+    ALL_TYPES.map(t => '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions.push(makeBlankQuestion(\''+t+'\',S.editExam.questions.length+1));saveEditorDraft();render()">+ ' + TYPE_META[t].short + '</button>').join('') +
     '</div></div>' +
     ex.questions.map((q,qi) => {
       let specific = '';
@@ -1282,10 +1467,10 @@ function renderEditor() {
         const ls = q.categoryLabels||['Benar','Salah'];
         specific = '<div class="grid-2"><div class="field"><label>Label 1</label><input type="text" value="'+esc(ls[0])+'" oninput="S.editExam.questions['+qi+'].categoryLabels[0]=this.value" /></div><div class="field"><label>Label 2</label><input type="text" value="'+esc(ls[1])+'" oninput="S.editExam.questions['+qi+'].categoryLabels[1]=this.value" /></div></div>' +
           (q.statements||[]).map((st,si)=>'<div class="gap" style="margin-bottom:6px"><input type="text" style="flex:1" value="'+esc(st.text)+'" oninput="S.editExam.questions['+qi+'].statements['+si+'].text=this.value" placeholder="Pernyataan '+(si+1)+'" /><select style="width:140px" onchange="S.editExam.questions['+qi+'].statements['+si+'].answer=this.value"><option value="0"'+(st.answer==='0'?' selected':'')+'>'+esc(ls[0])+'</option><option value="1"'+(st.answer==='1'?' selected':'')+'>'+esc(ls[1])+'</option></select></div>').join('') +
-          '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions['+qi+'].statements.push({id:\'s\'+(S.editExam.questions['+qi+'].statements.length+1),text:\'\',answer:\'0\'});render()">+ Tambah Pernyataan</button>';
+          '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions['+qi+'].statements.push({id:\'s\'+(S.editExam.questions['+qi+'].statements.length+1),text:\'\',answer:\'0\'});saveEditorDraft();render()">+ Tambah Pernyataan</button>';
       } else if (q.type === 'menjodohkan') {
         specific = (q.pairs||[]).map((p,pi)=>'<div class="grid-2" style="margin-bottom:6px"><input type="text" value="'+esc(p.left)+'" oninput="S.editExam.questions['+qi+'].pairs['+pi+'].left=this.value" placeholder="Premis kiri '+(pi+1)+'" /><input type="text" value="'+esc(p.right)+'" oninput="S.editExam.questions['+qi+'].pairs['+pi+'].right=this.value" placeholder="Pasangan kanan '+(pi+1)+'" /></div>').join('') +
-          '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions['+qi+'].pairs.push({id:\'p\'+(S.editExam.questions['+qi+'].pairs.length+1),left:\'\',right:\'\'});render()">+ Tambah Pasangan</button>';
+          '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions['+qi+'].pairs.push({id:\'p\'+(S.editExam.questions['+qi+'].pairs.length+1),left:\'\',right:\'\'});saveEditorDraft();render()">+ Tambah Pasangan</button>';
       } else if (q.type === 'isian') {
         specific = '<div class="field"><label>Kunci Jawaban Diterima (pisah tanda | )</label><input type="text" value="'+esc((q.acceptedAnswers||[]).join(' | '))+'" oninput="S.editExam.questions['+qi+'].acceptedAnswers=this.value.split(\'|\').map(x=>x.trim()).filter(Boolean)" /></div>';
       } else if (q.type === 'uraian') {
@@ -1303,7 +1488,7 @@ function renderEditor() {
         '<button class="btn btn-outline btn-sm" onclick="addQChartRow('+qi+')">+ Tambah Data</button>' +
         '<div style="margin-top:8px">' + renderChartSvg(q.chart) + '</div></div>'
       ) : '';
-      return '<div class="q-card"><div class="row" style="margin-bottom:8px"><div class="gap"><strong>Soal #'+(qi+1)+'</strong><span class="pill pill-amber">'+TYPE_META[q.type].label+'</span></div><div class="gap"><label style="font-size:12px">Bobot:</label><input type="number" style="width:66px" min="1" max="20" value="'+q.points+'" oninput="S.editExam.questions['+qi+'].points=parseInt(this.value,10)||1" /><button class="btn btn-red btn-sm" onclick="S.editExam.questions.splice('+qi+',1);render()">Hapus</button></div></div>' +
+      return '<div class="q-card"><div class="row" style="margin-bottom:8px"><div class="gap"><strong>Soal #'+(qi+1)+'</strong><span class="pill pill-amber">'+TYPE_META[q.type].label+'</span></div><div class="gap"><label style="font-size:12px">Bobot:</label><input type="number" style="width:66px" min="1" max="20" value="'+q.points+'" oninput="S.editExam.questions['+qi+'].points=parseInt(this.value,10)||1" /><button class="btn btn-red btn-sm" onclick="S.editExam.questions.splice('+qi+',1);saveEditorDraft();render()">Hapus</button></div></div>' +
         '<div class="field"><label>Pertanyaan (Mendukung Rumus Matematika <code>$...$</code> &amp; Huruf Arab)</label>' +
         '<div class="gap" style="margin-bottom:6px">' +
         '<button type="button" class="btn btn-outline btn-sm" onclick="insertQSnippet('+qi+',\'$\\\\frac{a}{b}$\')">Pecahan</button>' +
@@ -1320,7 +1505,7 @@ function renderEditor() {
         '<div class="gap" style="margin-bottom:6px"><label class="btn btn-outline btn-sm" style="cursor:pointer">Upload Gambar<input type="file" accept="image/*" style="display:none" onchange="uploadOfflineImg('+qi+',this)" /></label>' +
         '<input type="text" style="flex:1;min-width:160px" value="'+esc(q.imageUrl&&q.imageUrl.startsWith('data:')?'':(q.imageUrl||''))+'" placeholder="Atau tempel URL gambar (https://...)" oninput="S.editExam.questions['+qi+'].imageUrl=this.value" onchange="render()" />' +
         '<button type="button" class="btn btn-outline btn-sm" onclick="toggleQChart('+qi+')">'+(q.chart?'Tutup Grafik':'+ Tambah Grafik')+'</button></div>' +
-        (q.imageUrl ? '<div class="gap" style="margin-top:6px"><img src="'+esc(q.imageUrl)+'" style="max-height:110px;border-radius:8px;border:1px solid #cbd5e1" /><button type="button" class="btn btn-red btn-sm" onclick="S.editExam.questions['+qi+'].imageUrl=\'\';render()">Hapus Gambar</button></div>' : '') +
+        (q.imageUrl ? '<div class="gap" style="margin-top:6px"><img src="'+esc(q.imageUrl)+'" style="max-height:110px;border-radius:8px;border:1px solid #cbd5e1" /><button type="button" class="btn btn-red btn-sm" onclick="S.editExam.questions['+qi+'].imageUrl=\'\';saveEditorDraft();render()">Hapus Gambar</button></div>' : '') +
         chartBox + '</div>' + specific + '</div>';
     }).join('') + '</div>';
 }
@@ -1328,6 +1513,7 @@ function renderEditor() {
 window.insertQSnippet = function(qi, snip) {
   const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
   q.question = (q.question ? q.question + ' ' : '') + snip;
+  saveEditorDraft();
   render();
 };
 window.uploadOfflineImg = async function(qi, input) {
@@ -1336,6 +1522,7 @@ window.uploadOfflineImg = async function(qi, input) {
     const dataUrl = await compressOfflineImg(file, 720, 95000);
     if (S.editExam && S.editExam.questions[qi]) {
       S.editExam.questions[qi].imageUrl = dataUrl;
+      saveEditorDraft();
       render();
     }
   } catch (e) { alert('Gagal memuat gambar.'); }
@@ -1345,17 +1532,20 @@ window.toggleQChart = function(qi) {
   const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
   if (q.chart) { delete q.chart; }
   else { q.chart = { type:'bar', title:'Diagram Data', data:[{label:'Data A',value:20},{label:'Data B',value:35},{label:'Data C',value:28}] }; }
+  saveEditorDraft();
   render();
 };
 window.addQChartRow = function(qi) {
   const q = S.editExam && S.editExam.questions[qi]; if (!q || !q.chart) return;
   if ((q.chart.data||[]).length >= 12) return;
   q.chart.data.push({ label:'Data ' + (q.chart.data.length + 1), value:10 });
+  saveEditorDraft();
   render();
 };
 window.delQChartRow = function(qi, di) {
   const q = S.editExam && S.editExam.questions[qi]; if (!q || !q.chart || q.chart.data.length <= 1) return;
   q.chart.data.splice(di, 1);
+  saveEditorDraft();
   render();
 };
 
@@ -1390,12 +1580,14 @@ window.importDocxFile = async function(input) {
   const parsed = parseTkaText(rawText, imgs);
   if (!parsed.length) { alert('Format soal tidak dikenali.'); return; }
   S.editExam.questions = S.editExam.questions.concat(parsed).map((q,i)=>Object.assign({},q,{id:i+1}));
+  saveEditorDraft();
   input.value = ''; render();
 };
 window.setOfflineTargetClasses = function(list) {
   if (!S.editExam || !Array.isArray(list) || !list.length) return;
   S.editExam.targetClasses = list.slice();
   S.editExam.targetClass = list[0];
+  saveEditorDraft();
   render();
 };
 window.toggleOfflineTargetClass = function(cls) {
@@ -1406,6 +1598,7 @@ window.toggleOfflineTargetClass = function(cls) {
   else { cur.push(cls); }
   S.editExam.targetClasses = SEED.classes.filter(c => cur.includes(c));
   S.editExam.targetClass = S.editExam.targetClasses[0];
+  saveEditorDraft();
   render();
 };
 function fmtOfflineTitleForClass(base, cls, isMulti) {
@@ -1464,7 +1657,10 @@ window.saveEditorExam = async function() {
     alert('Silakan login menggunakan akun Google terlebih dahulu agar paket soal tersimpan online ke Firebase.');
     return;
   }
-  S.view = S.editReturn || 'bank'; render();
+  clearEditorDraft();
+  S.view = S.editReturn || 'bank';
+  saveStaffUiState();
+  render();
 };
 
 function renderRekap() {
@@ -2007,6 +2203,7 @@ window.applyPasteTka = function() {
   const parsed = parseTkaText(raw);
   if (!parsed.length) { alert('Tidak ada soal yang terdeteksi.'); return; }
   S.editExam.questions = S.editExam.questions.concat(parsed).map((q,i)=>Object.assign({},q,{id:i+1}));
+  saveEditorDraft();
   S.modal = null; render();
 };
 
@@ -2021,25 +2218,123 @@ function render() {
   else if (S.view === 'roster' && S.staffSession && (S.staffSession.role === 'admin' || S.staffSession.role === 'guru_kelas')) root.innerHTML = renderRosterView();
   else root.innerHTML = renderStudentPortal();
   renderModal();
+  syncParentUnloadGuard();
 }
-// ===== LOCAL DRAFT / CACHE / OFFLINE QUEUE HELPERS (SPARK QUOTA SAVER) =====
+// ===== LOCAL DRAFT / CACHE / OFFLINE QUEUE / AUTO-RESUME HELPERS =====
 const DRAFT_PREFIX = 'sas_draft_v1_';
+const ACTIVE_SESSION_KEY = 'sas_active_session_v1';
+const EDITOR_DRAFT_KEY = 'sas_editor_draft_v1';
+const STAFF_UI_KEY = 'sas_staff_ui_v1';
 const SUBMIT_MAP_KEY = 'sas_submitted_v1';
 const PENDING_KEY = 'sas_pending_submits_v1';
 const CLOUD_CACHE_KEY = 'sas_cloud_cache_v1';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+let _cloudDraftTimer = null;
+let _lastCloudDraftTs = 0;
 
 function isGoogleCloudStaff() {
   return Boolean(S.staffSession && (S.staffSession.authMode === 'google' || S.staffSession.authMode === 'password') && window.FB_BRIDGE && window.FB_BRIDGE.ready);
 }
-function saveExamDraft() {
-  const ses = S.examSession; if (!ses || !ses.exam || !ses.student) return;
+function syncParentUnloadGuard() {
+  const active = Boolean((S.view === 'exam' && S.examSession && !S.examSession._submitting) || (S.view === 'editor' && S.editorDirty));
+  if (window.parent && window.parent !== window) {
+    try { window.parent.postMessage({ type: 'SAS_UNLOAD_GUARD', active }, window.location.origin); } catch (e) {}
+  }
+}
+function formatRemainTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(r).padStart(2,'0');
+  return String(m).padStart(2,'0') + ':' + String(r).padStart(2,'0');
+}
+function countDraftAnswered(ex, draft) {
+  if (!ex || !Array.isArray(ex.questions) || !draft || !draft.answers) return 0;
+  return ex.questions.filter((q, i) => isAnswered(q, draft.answers[i])).length;
+}
+function saveActiveExamPointer(ses) {
+  if (!ses || !ses.exam || !ses.student) return;
   try {
-    localStorage.setItem(DRAFT_PREFIX + ses.exam.id + '__' + ses.student.id, JSON.stringify({
-      answers: ses.answers, doubts: ses.doubts, tabSwitchCount: ses.tabSwitchCount || 0,
-      qOrder: ses.qOrder, rightOrders: ses.rightOrders, startMs: ses.startMs, endMs: ses.endMs
+    localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({
+      examId: ses.exam.id,
+      studentId: ses.student.id,
+      cls: ses.cls,
+      studentName: ses.student.name,
+      examTitle: ses.exam.title,
+      subject: ses.exam.subject,
+      updatedAt: Date.now()
     }));
   } catch (e) {}
+}
+function clearActiveExamPointer(examId, studentId) {
+  try {
+    if (!examId) { localStorage.removeItem(ACTIVE_SESSION_KEY); return; }
+    const raw = localStorage.getItem(ACTIVE_SESSION_KEY);
+    if (!raw) return;
+    const ptr = JSON.parse(raw);
+    if (!ptr || (ptr.examId === examId && (!studentId || ptr.studentId === studentId))) {
+      localStorage.removeItem(ACTIVE_SESSION_KEY);
+    }
+  } catch (e) {}
+}
+function getActiveExamPointer() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SESSION_KEY);
+    if (!raw) return null;
+    const ptr = JSON.parse(raw);
+    if (!ptr || !ptr.examId || !ptr.studentId) return null;
+    const key = ptr.examId + '__' + ptr.studentId;
+    const subMap = getLocalSubmittedMap();
+    const done = DB.results.find(r => r.examId === ptr.examId && r.studentId === ptr.studentId) || subMap[key];
+    const draft = loadExamDraft(ptr.examId, ptr.studentId);
+    if (done || !draft) {
+      localStorage.removeItem(ACTIVE_SESSION_KEY);
+      return null;
+    }
+    return ptr;
+  } catch (e) { return null; }
+}
+function scheduleCloudDraftSync(payload, immediate) {
+  if (!window.FB_BRIDGE || !window.FB_BRIDGE.ready || !window.FB_BRIDGE.saveExamDraftCloud) return;
+  const now = Date.now();
+  if (immediate || (now - _lastCloudDraftTs >= 20000)) {
+    if (_cloudDraftTimer) { clearTimeout(_cloudDraftTimer); _cloudDraftTimer = null; }
+    _lastCloudDraftTs = now;
+    window.FB_BRIDGE.saveExamDraftCloud(payload).catch(() => {});
+    return;
+  }
+  if (_cloudDraftTimer) return;
+  _cloudDraftTimer = setTimeout(() => {
+    _cloudDraftTimer = null;
+    if (!S.examSession || S.examSession._submitting) return;
+    _lastCloudDraftTs = Date.now();
+    const cur = loadExamDraft(S.examSession.exam.id, S.examSession.student.id);
+    if (cur) window.FB_BRIDGE.saveExamDraftCloud(cur).catch(() => {});
+  }, 20000 - (now - _lastCloudDraftTs));
+}
+function saveExamDraft(immediateCloud) {
+  const ses = S.examSession; if (!ses || !ses.exam || !ses.student) return;
+  const payload = {
+    examId: ses.exam.id,
+    studentId: ses.student.id,
+    cls: ses.cls,
+    idx: typeof ses.idx === 'number' ? ses.idx : 0,
+    tokenVerified: Boolean(ses.tokenVerified),
+    answers: ses.answers,
+    doubts: ses.doubts,
+    tabSwitchCount: ses.tabSwitchCount || 0,
+    qOrder: ses.qOrder,
+    rightOrders: ses.rightOrders,
+    startMs: ses.startMs,
+    endMs: ses.endMs,
+    updatedAt: Date.now()
+  };
+  try {
+    localStorage.setItem(DRAFT_PREFIX + ses.exam.id + '__' + ses.student.id, JSON.stringify(payload));
+  } catch (e) {}
+  saveActiveExamPointer(ses);
+  scheduleCloudDraftSync(payload, Boolean(immediateCloud));
 }
 function loadExamDraft(examId, studentId) {
   try {
@@ -2049,7 +2344,152 @@ function loadExamDraft(examId, studentId) {
 }
 function clearExamDraft(examId, studentId) {
   try { localStorage.removeItem(DRAFT_PREFIX + examId + '__' + studentId); } catch (e) {}
+  clearActiveExamPointer(examId, studentId);
+  if (window.FB_BRIDGE && window.FB_BRIDGE.ready && window.FB_BRIDGE.deleteExamDraftCloud) {
+    window.FB_BRIDGE.deleteExamDraftCloud(examId, studentId).catch(() => {});
+  }
 }
+
+// ===== EDITOR AUTO-SAVE & STAFF UI PERSISTENCE =====
+function saveEditorDraft() {
+  if (!S.editExam) return;
+  S.editorDirty = true;
+  try {
+    localStorage.setItem(EDITOR_DRAFT_KEY, JSON.stringify({
+      exam: S.editExam,
+      editReturn: S.editReturn || 'bank',
+      savedAt: Date.now()
+    }));
+  } catch (e) {}
+  syncParentUnloadGuard();
+}
+function loadEditorDraft() {
+  try {
+    const raw = localStorage.getItem(EDITOR_DRAFT_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || !d.exam) return null;
+    const hasContent = Boolean((d.exam.title && d.exam.title.trim()) || (Array.isArray(d.exam.questions) && d.exam.questions.length));
+    return hasContent ? d : null;
+  } catch (e) { return null; }
+}
+function clearEditorDraft() {
+  S.editorDirty = false;
+  try { localStorage.removeItem(EDITOR_DRAFT_KEY); } catch (e) {}
+  syncParentUnloadGuard();
+}
+function renderEditorDraftBanner() {
+  const d = loadEditorDraft();
+  if (!d || !d.exam) return '';
+  const qCnt = Array.isArray(d.exam.questions) ? d.exam.questions.length : 0;
+  const savedStr = d.savedAt ? new Date(d.savedAt).toLocaleString('id-ID') : '';
+  return '<div class="card row" style="background:#fffbeb;border-color:#f59e0b;padding:12px 16px">' +
+    '<div><div class="gap" style="margin-bottom:3px"><span class="pill pill-amber">Draft Editor Belum Disimpan</span>' +
+    '<span class="pill">' + qCnt + ' soal</span>' +
+    (savedStr ? '<span class="muted" style="font-size:11.5px">Tersimpan ' + esc(savedStr) + '</span>' : '') + '</div>' +
+    '<div style="font-size:13.5px;font-weight:700;color:#78350f">' + esc(d.exam.title || '(Paket Tanpa Judul)') + '</div></div>' +
+    '<div class="gap"><button class="btn btn-amber btn-sm" onclick="resumeEditorDraft()">Lanjutkan Edit</button>' +
+    '<button class="btn btn-outline btn-sm" onclick="discardEditorDraft()">Buang Draft</button></div></div>';
+}
+window.resumeEditorDraft = function() {
+  const d = loadEditorDraft();
+  if (!d || !d.exam) { render(); return; }
+  S.editExam = d.exam;
+  S.editReturn = d.editReturn || 'bank';
+  S.editorDirty = true;
+  S.view = 'editor';
+  saveStaffUiState();
+  syncParentUnloadGuard();
+  render();
+};
+window.discardEditorDraft = function() {
+  if (confirm('Buang draft soal yang belum disimpan?')) {
+    clearEditorDraft();
+    render();
+  }
+};
+document.addEventListener('input', () => { if (S.view === 'editor' && S.editExam) saveEditorDraft(); });
+document.addEventListener('change', () => { if (S.view === 'editor' && S.editExam) saveEditorDraft(); });
+
+function saveStaffUiState() {
+  if (!S.staffSession) return;
+  try {
+    sessionStorage.setItem(STAFF_UI_KEY, JSON.stringify({
+      view: S.view === 'exam' ? 'dashboard' : S.view,
+      adminScope: S.adminScope,
+      rekapClass: S.rekapClass,
+      rosterClass: S.rosterClass,
+      analysisExamId: S.analysisExamId
+    }));
+  } catch (e) {}
+}
+function loadStaffUiState() {
+  try {
+    const raw = sessionStorage.getItem(STAFF_UI_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+function clearStaffUiState() {
+  try { sessionStorage.removeItem(STAFF_UI_KEY); } catch (e) {}
+}
+window._restoreStaffSession = async function(session, authMode) {
+  if (!session || S.staffSession || S.view === 'exam') return;
+  S.staffSession = Object.assign({}, session, { authMode: authMode || 'google' });
+  const savedUi = loadStaffUiState();
+  if (savedUi) {
+    if (savedUi.adminScope && session.role === 'admin') S.adminScope = savedUi.adminScope;
+    if (savedUi.rekapClass) S.rekapClass = session.role === 'guru_kelas' ? session.assignedClass : savedUi.rekapClass;
+    if (savedUi.rosterClass) S.rosterClass = session.role === 'guru_kelas' ? session.assignedClass : savedUi.rosterClass;
+    if (savedUi.analysisExamId) S.analysisExamId = savedUi.analysisExamId;
+    if (savedUi.view === 'editor') {
+      const ed = loadEditorDraft();
+      if (ed && ed.exam) { S.editExam = ed.exam; S.editReturn = ed.editReturn || 'bank'; S.editorDirty = true; S.view = 'editor'; }
+      else S.view = 'bank';
+    } else if (['dashboard','bank','rekap','roster','student'].includes(savedUi.view)) {
+      S.view = savedUi.view;
+    } else {
+      S.view = 'dashboard';
+    }
+  } else {
+    S.adminScope = { type: 'all', value: '' };
+    S.rekapClass = session.role === 'guru_kelas' ? session.assignedClass : 'all';
+    if (session.role === 'guru_kelas') S.rosterClass = session.assignedClass;
+    S.analysisExamId = '';
+    S.view = getActiveExamPointer() ? 'student' : 'dashboard';
+  }
+  saveStaffUiState();
+  render();
+  await window.cloudRefreshStaffData();
+  if (session.role === 'admin') await window.cloudLoadStaffAccessList();
+  render();
+};
+window.downloadStandaloneHtml = async function() {
+  try {
+    let htmlText = '';
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      try {
+        const resp = await fetch('/sas-tka-standalone.html', { cache: 'no-store' });
+        if (resp.ok) {
+          const txt = await resp.text();
+          if (txt && txt.includes('<!DOCTYPE html>')) htmlText = txt;
+        }
+      } catch (e) {}
+    }
+    if (!htmlText) {
+      htmlText = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+    }
+    const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'index.html';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (e) {
+    alert('Gagal mengunduh file HTML standalone.');
+  }
+};
+
 function getLocalSubmittedMap() {
   try { return JSON.parse(localStorage.getItem(SUBMIT_MAP_KEY) || '{}') || {}; } catch (e) { return {}; }
 }
@@ -2097,6 +2537,28 @@ window.onStudentClassChange = function(cls) {
   S.stuClass = cls; S.stuId = ''; render();
   window.cloudLoadStudentClass(cls, false);
 };
+window.onStudentSelectChange = async function(stuId) {
+  S.stuId = stuId;
+  render();
+  if (!stuId || !window.FB_BRIDGE || !window.FB_BRIDGE.ready || !window.FB_BRIDGE.loadExamDraftCloud) return;
+  const curCls = String(S.stuClass || '6A').trim().toUpperCase();
+  const activeExams = DB.exams.filter(e => e.status === 'aktif' && String(e.targetClass || '').trim().toUpperCase() === curCls);
+  const subMap = getLocalSubmittedMap();
+  let updated = false;
+  for (const ex of activeExams) {
+    const key = ex.id + '__' + stuId;
+    if (DB.results.some(r => r.examId === ex.id && r.studentId === stuId) || subMap[key]) continue;
+    const localD = loadExamDraft(ex.id, stuId);
+    try {
+      const cloudD = await window.FB_BRIDGE.loadExamDraftCloud(ex.id, stuId);
+      if (cloudD && cloudD.startMs && (!localD || (cloudD.updatedAt || 0) > (localD.updatedAt || 0))) {
+        localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify(cloudD));
+        updated = true;
+      }
+    } catch (e) {}
+  }
+  if (updated && S.view === 'student' && S.stuId === stuId) render();
+};
 window.cloudLoadStudentClass = async function(cls, force) {
   if (!window.FB_BRIDGE || !window.FB_BRIDGE.ready || !cls) return;
   try {
@@ -2131,7 +2593,10 @@ window.doGoogleStaffLogin = async function() {
     if (S.modal) { S.modal.err = 'Koneksi Firebase belum siap. Pastikan internet aktif dan konfigurasi Firebase sudah benar, lalu coba lagi.'; renderModal(); }
     return;
   }
-  const out = await window.FB_BRIDGE.signInStaffGoogle();
+  window._manualStaffSignIn = true;
+  let out;
+  try { out = await window.FB_BRIDGE.signInStaffGoogle(); }
+  finally { window._manualStaffSignIn = false; }
   if (!out.ok) {
     if (S.modal) { S.modal.err = out.message || 'Login Google gagal.'; renderModal(); }
     return;
@@ -2142,6 +2607,7 @@ window.doGoogleStaffLogin = async function() {
   if (out.session.role === 'guru_kelas') S.rosterClass = out.session.assignedClass;
   S.analysisExamId = '';
   S.view = 'dashboard'; S.modal = null;
+  saveStaffUiState();
   await window.cloudRefreshStaffData();
   if (out.session.role === 'admin') await window.cloudLoadStaffAccessList();
   render();
@@ -2189,7 +2655,10 @@ window.doPasswordStaffLogin = async function() {
     if (S.modal) { S.modal.err = 'Isi username dan password terlebih dahulu.'; renderModal(); }
     return;
   }
-  const out = await window.FB_BRIDGE.signInStaffPassword(username, password);
+  window._manualStaffSignIn = true;
+  let out;
+  try { out = await window.FB_BRIDGE.signInStaffPassword(username, password); }
+  finally { window._manualStaffSignIn = false; }
   if (!out.ok) {
     if (S.modal) { S.modal.err = out.message || 'Login gagal.'; renderModal(); }
     return;
@@ -2200,6 +2669,7 @@ window.doPasswordStaffLogin = async function() {
   if (out.session.role === 'guru_kelas') S.rosterClass = out.session.assignedClass;
   S.analysisExamId = '';
   S.view = 'dashboard'; S.modal = null;
+  saveStaffUiState();
   await window.cloudRefreshStaffData();
   render();
 };
@@ -2258,13 +2728,18 @@ window.logoutStaff = async function() {
   _origLogoutStaff();
 };
 
+const _initActivePtr = getActiveExamPointer();
+if (_initActivePtr) {
+  if (_initActivePtr.cls) S.stuClass = _initActivePtr.cls;
+  if (_initActivePtr.studentId) S.stuId = _initActivePtr.studentId;
+}
 render();
 </script>
 
 <!-- Firebase Modular SDK (Spark-optimized, zero idle listeners, GitHub/Blogger ready) -->
 <script type="module">
 import { initializeApp, getApps } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut as fbSignOut } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut as fbSignOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   initializeFirestore, doc, getDoc, getDocFromServer, getDocs, setDoc, updateDoc, deleteDoc,
   collection, query, where, limit, serverTimestamp, writeBatch
@@ -2286,6 +2761,7 @@ const INTERNAL_TEACHER_DOMAIN = 'akun.sdn011.app';
 const OperationType = { CREATE:'create', UPDATE:'update', DELETE:'delete', LIST:'list', GET:'get', WRITE:'write' };
 
 let app = null, db = null, auth = null, activeCfg = null;
+let cloudDraftDisabled = false;
 
 function usernameToEmail(username) {
   return String(username || '').trim().toLowerCase() + '@' + INTERNAL_TEACHER_DOMAIN;
@@ -2773,8 +3249,97 @@ function initBridge(cfg) {
       async deleteStaffAccess(key) {
         try { await deleteDoc(doc(db, 'staffEmails', key)); }
         catch (err) { handleFirestoreError(err, OperationType.DELETE, 'staffEmails/' + key); }
+      },
+      async saveExamDraftCloud(draft) {
+        if (cloudDraftDisabled || !db || !draft || !draft.examId || !draft.studentId) return;
+        const id = draft.examId + '__' + draft.studentId;
+        try {
+          await setDoc(doc(db, 'examDrafts', id), {
+            examId: String(draft.examId),
+            studentId: String(draft.studentId),
+            cls: String(draft.cls || ''),
+            idx: Number(draft.idx) || 0,
+            tokenVerified: Boolean(draft.tokenVerified),
+            answers: draft.answers || {},
+            doubts: draft.doubts || {},
+            tabSwitchCount: Number(draft.tabSwitchCount) || 0,
+            qOrder: Array.isArray(draft.qOrder) ? draft.qOrder : [],
+            rightOrders: draft.rightOrders || {},
+            startMs: Number(draft.startMs) || Date.now(),
+            endMs: Number(draft.endMs) || Date.now(),
+            updatedAt: Number(draft.updatedAt) || Date.now()
+          });
+        } catch (err) {
+          const msg = (err && err.message ? err.message : String(err)).toLowerCase();
+          if (msg.includes('permission') || msg.includes('insufficient')) cloudDraftDisabled = true;
+        }
+      },
+      async loadExamDraftCloud(examId, studentId) {
+        if (cloudDraftDisabled || !db || !examId || !studentId) return null;
+        try {
+          const snap = await getDoc(doc(db, 'examDrafts', examId + '__' + studentId));
+          return snap.exists() ? snap.data() : null;
+        } catch (err) {
+          const msg = (err && err.message ? err.message : String(err)).toLowerCase();
+          if (msg.includes('permission') || msg.includes('insufficient')) cloudDraftDisabled = true;
+          return null;
+        }
+      },
+      async deleteExamDraftCloud(examId, studentId) {
+        if (cloudDraftDisabled || !db || !examId || !studentId) return;
+        try {
+          await deleteDoc(doc(db, 'examDrafts', examId + '__' + studentId));
+        } catch (err) {
+          const msg = (err && err.message ? err.message : String(err)).toLowerCase();
+          if (msg.includes('permission') || msg.includes('insufficient')) cloudDraftDisabled = true;
+        }
       }
     };
+
+    // Pulihkan sesi Admin/Guru secara otomatis saat refresh/reopen tanpa perlu login ulang
+    onAuthStateChanged(auth, async (user) => {
+      if (!user || window._manualStaffSignIn || S.staffSession || S.view === 'exam') return;
+      try {
+        const lower = String(user.email || '').toLowerCase();
+        if (!lower) return;
+        if (lower.endsWith('@' + INTERNAL_TEACHER_DOMAIN)) {
+          const username = lower.slice(0, -('@' + INTERNAL_TEACHER_DOMAIN).length);
+          const key = toEmailKey(lower);
+          const sSnap = await getDoc(doc(db, 'staffEmails', key));
+          if (!sSnap.exists() || !sSnap.data().active || sSnap.data().authUid !== user.uid) return;
+          const sd = sSnap.data();
+          if (sd.role === 'guru_kelas') {
+            await window._restoreStaffSession({ role:'guru_kelas', assignedClass:sd.assignedClass, assignedSubject:'', mapelCode:'', email:username, label:'Wali Kelas ' + sd.assignedClass + ' (' + (sd.name || username) + ')' }, 'password');
+          } else if (sd.role === 'guru_mapel') {
+            await window._restoreStaffSession({ role:'guru_mapel', assignedClass:'', assignedSubject:sd.assignedSubject, mapelCode:sd.mapelCode || '', email:username, label:'Guru Mapel ' + (sd.mapelCode || sd.assignedSubject) + ' — ' + sd.assignedSubject }, 'password');
+          }
+          return;
+        }
+        if (!user.emailVerified) return;
+        if (lower === ADMIN_EMAIL) {
+          await window._restoreStaffSession({ role:'admin', assignedClass:'', assignedSubject:'', mapelCode:'', email:user.email, label:'Admin / Panitia SAS (Semua Kelas & Mapel)' }, 'google');
+          return;
+        }
+        try {
+          const admSnap = await getDoc(doc(db, 'admins', user.uid));
+          if (admSnap.exists()) {
+            await window._restoreStaffSession({ role:'admin', assignedClass:'', assignedSubject:'', mapelCode:'', email:user.email, label:'Admin / Panitia SAS (' + user.email + ')' }, 'google');
+            return;
+          }
+        } catch (e) {}
+        const key = toEmailKey(lower);
+        const sSnap = await getDoc(doc(db, 'staffEmails', key));
+        if (!sSnap.exists() || !sSnap.data().active) return;
+        const sd = sSnap.data();
+        if (sd.role === 'admin') {
+          await window._restoreStaffSession({ role:'admin', assignedClass:'', assignedSubject:'', mapelCode:'', email:user.email, label:'Admin / Panitia SAS (' + (sd.name || user.email) + ')' }, 'google');
+        } else if (sd.role === 'guru_kelas') {
+          await window._restoreStaffSession({ role:'guru_kelas', assignedClass:sd.assignedClass, assignedSubject:'', mapelCode:'', email:user.email, label:'Wali Kelas ' + sd.assignedClass }, 'google');
+        } else {
+          await window._restoreStaffSession({ role:'guru_mapel', assignedClass:'', assignedSubject:sd.assignedSubject, mapelCode:sd.mapelCode || '', email:user.email, label:'Guru Mapel ' + (sd.mapelCode || sd.assignedSubject) + ' — ' + sd.assignedSubject }, 'google');
+        }
+      } catch (e) {}
+    });
 
     // Load student class data once (with localStorage TTL cache)
     if (S.view === 'student' && S.stuClass) {
