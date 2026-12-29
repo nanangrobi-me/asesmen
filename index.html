@@ -909,7 +909,15 @@ document.addEventListener('visibilitychange', () => {
     triggerStViol('Terdeteksi berpindah tab atau meminimalkan jendela ujian.');
   }
 });
-window.addEventListener('blur', () => { if (S.view === 'exam') triggerStViol('Terdeteksi meninggalkan jendela ujian atau membuka aplikasi lain.'); });
+window.addEventListener('blur', () => {
+  if (S.view !== 'exam') return;
+  setTimeout(() => {
+    const ae = document.activeElement;
+    if (ae && ae.tagName === 'IFRAME' && ae.classList.contains('yt-exam-iframe')) return;
+    if (document.hidden) return;
+    triggerStViol('Terdeteksi meninggalkan jendela ujian atau membuka aplikasi lain.');
+  }, 60);
+});
 window.addEventListener('beforeunload', (e) => {
   if (S.view === 'exam' && S.examSession && !S.examSession._submitting) {
     saveExamDraft(true);
@@ -928,8 +936,13 @@ window.addEventListener('pagehide', () => {
   if (S.view === 'exam' && S.examSession && !S.examSession._submitting) saveExamDraft(true);
   else if (S.view === 'editor' && S.editorDirty) saveEditorDraft();
 });
+let stFsWasVideo = false;
 document.addEventListener('fullscreenchange', () => {
-  const act = Boolean(document.fullscreenElement);
+  const fsEl = document.fullscreenElement;
+  const act = Boolean(fsEl);
+  const isYtFs = Boolean(fsEl && fsEl.tagName === 'IFRAME' && fsEl.classList.contains('yt-exam-iframe'));
+  if (isYtFs) { stFsWasVideo = true; return; }
+  if (stFsWasVideo && !act) { stFsWasVideo = false; return; }
   if (stWasFs && !act && S.view === 'exam') triggerStViol('Terdeteksi keluar dari mode Layar Penuh (Fullscreen).');
   stWasFs = act;
   if (S.view === 'exam') render();
@@ -1059,6 +1072,18 @@ window.beginStudentExam = async function(examId) {
   if (!draft || !draft.rightOrders) {
     ex.questions.forEach((q,i) => { if (q.type==='menjodohkan' && q.pairs) rightOrders[i] = shuffle(q.pairs.map(p=>p.id)); });
   }
+  const optionOrders = (draft && draft.optionOrders) ? draft.optionOrders : {};
+  if ((!draft || !draft.optionOrders) && ex.shuffleOptions) {
+    ex.questions.forEach((q,i) => {
+      if (q.type === 'pg') {
+        const ks = ['A','B','C','D'].filter(k => (q.options || {})[k] !== undefined);
+        optionOrders[i] = shuffle(ks.length ? ks : ['A','B','C','D']);
+      } else if (q.type === 'pgk_multi') {
+        const ks = ['A','B','C','D','E'].filter(k => (q.options || {})[k] && String((q.options || {})[k]).trim());
+        if (ks.length > 1) optionOrders[i] = shuffle(ks);
+      }
+    });
+  }
   const savedIdx = (draft && typeof draft.idx === 'number') ? Math.min(Math.max(0, ex.questions.length - 1), Math.max(0, draft.idx)) : 0;
   const resolvedEndMs = (draft && draft.endMs && draft.endMs > nowMs) ? Math.min(draft.endMs, sch.eMs !== null ? sch.eMs : draft.endMs) : finalEndMs;
   if (S.examSession && S.examSession.timerId) clearInterval(S.examSession.timerId);
@@ -1071,7 +1096,7 @@ window.beginStudentExam = async function(examId) {
     doubts: (draft && draft.doubts) ? draft.doubts : {},
     tabSwitchCount: (draft && typeof draft.tabSwitchCount === 'number') ? draft.tabSwitchCount : 0,
     qOrder: (draft && Array.isArray(draft.qOrder) && draft.qOrder.length === ex.questions.length) ? draft.qOrder : (ex.shuffleQuestions ? shuffle(ex.questions.map((_,i)=>i)) : ex.questions.map((_,i)=>i)),
-    rightOrders, activeLeft: null,
+    rightOrders, optionOrders, activeLeft: null,
     startMs: (draft && draft.startMs) ? draft.startMs : nowMs,
     endMs: resolvedEndMs,
     timerId: null
@@ -1167,12 +1192,20 @@ function renderExamSession() {
   const ans = ses.answers[oi];
   let body = '';
   if (q.type === 'pg') {
-    body = ['A','B','C','D'].map(k => '<button class="opt-btn' + (ans===k?' selected':'') + '" onclick="S.examSession.answers[' + oi + ']=\'' + k + '\';saveExamDraft();render()"><span class="opt-k">' + k + '</span><span>' + renderRichText((q.options||{})[k]||'-') + '</span></button>').join('');
+    const pgKeys = (ses.optionOrders && Array.isArray(ses.optionOrders[oi]) && ses.optionOrders[oi].length) ? ses.optionOrders[oi] : ['A','B','C','D'];
+    body = pgKeys.map((k, dIdx) => {
+      const dispLbl = String.fromCharCode(65 + dIdx);
+      return '<button class="opt-btn' + (ans===k?' selected':'') + '" onclick="S.examSession.answers[' + oi + ']=\'' + k + '\';saveExamDraft();render()"><span class="opt-k">' + dispLbl + '</span><span>' + renderRichText((q.options||{})[k]||'-') + '</span></button>';
+    }).join('');
   } else if (q.type === 'pgk_multi') {
     const sel = Array.isArray(ans)?ans:[];
-    const keys = ['A','B','C','D','E'].filter(k => (q.options||{})[k] && (q.options||{})[k].trim());
+    const baseKeys = ['A','B','C','D','E'].filter(k => (q.options||{})[k] && (q.options||{})[k].trim());
+    const keys = (ses.optionOrders && Array.isArray(ses.optionOrders[oi]) && ses.optionOrders[oi].length) ? ses.optionOrders[oi].filter(k => baseKeys.includes(k)) : baseKeys;
     body = '<p class="muted"><strong>Pilih lebih dari satu jawaban benar:</strong></p>' +
-      keys.map(k => '<button class="opt-btn' + (sel.includes(k)?' selected':'') + '" onclick="toggleSesMulti(' + oi + ',\'' + k + '\')"><span class="opt-k">' + (sel.includes(k)?'✓':k) + '</span><span><strong>' + k + '.</strong> ' + renderRichText((q.options||{})[k]) + '</span></button>').join('');
+      keys.map((k, dIdx) => {
+        const dispLbl = String.fromCharCode(65 + dIdx);
+        return '<button class="opt-btn' + (sel.includes(k)?' selected':'') + '" onclick="toggleSesMulti(' + oi + ',\'' + k + '\')"><span class="opt-k">' + (sel.includes(k)?'✓':dispLbl) + '</span><span><strong>' + dispLbl + '.</strong> ' + renderRichText((q.options||{})[k]) + '</span></button>';
+      }).join('');
   } else if (q.type === 'pgk_kategori') {
     const ls = q.categoryLabels||['Benar','Salah']; const map = (ans&&typeof ans==='object')?ans:{};
     body = '<table><thead><tr><th>No</th><th>Pernyataan</th><th style="text-align:center">' + esc(ls[0]) + '</th><th style="text-align:center">' + esc(ls[1]) + '</th></tr></thead><tbody>' +
@@ -1207,7 +1240,8 @@ function renderExamSession() {
     '<div class="exam-split">' +
     '<div class="card" style="user-select:none;margin-bottom:0"><div class="row" style="margin-bottom:10px"><div class="gap"><span class="pill">Soal '+(ses.idx+1)+'/'+ses.exam.questions.length+'</span><span class="pill pill-amber">'+esc(TYPE_META[q.type].label)+'</span><span class="pill">Bobot '+q.points+'</span><span class="pill pill-green">Tersimpan Otomatis</span></div><span class="muted">'+esc(ses.student.name)+' · '+esc(ses.cls)+'</span></div>' +
     '<div style="font-size:16px;font-weight:600;margin-bottom:14px;white-space:pre-line;line-height:1.7">'+renderRichText(q.question)+'</div>' +
-    (q.imageUrl?'<div style="text-align:center;margin-bottom:14px"><img src="'+esc(q.imageUrl)+'" style="max-height:280px;max-width:100%;border-radius:10px;border:1px solid #e2e8f0" /></div>':'') +
+    renderQuestionImagesHtml(q) +
+    (q.youtubeUrl ? renderYoutubeEmbed(q.youtubeUrl, false) : '') +
     (q.chart?renderChartSvg(q.chart):'') +
     '<div style="user-select:text">' + body + '</div>' +
     '<div class="row" style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0">' +
@@ -1322,6 +1356,8 @@ function renderBankSoal() {
             '<div style="flex:1;min-width:240px">' +
             '<div class="gap" style="margin-bottom:6px"><span class="pill" style="background:#22646b;color:#f2faf7">Kelas ' + esc(ex.targetClass) + '</span><span class="pill pill-amber">' + esc(ex.subject) + '</span>' +
             '<button class="btn btn-sm ' + (ex.status==='aktif'?'btn-green':'btn-outline') + '" onclick="toggleExStatus(\'' + esc(ex.id) + '\')">' + (ex.status==='aktif'?'Aktif':'Nonaktif') + '</button>' +
+            '<button class="btn btn-sm ' + (ex.shuffleQuestions?'btn-primary':'btn-outline') + '" onclick="toggleExShuffle(\'' + esc(ex.id) + '\',\'questions\')" title="Acak urutan soal untuk setiap siswa">' + (ex.shuffleQuestions?'✓ Acak Soal: ON':'Acak Soal: OFF') + '</button>' +
+            '<button class="btn btn-sm ' + (ex.shuffleOptions?'btn-primary':'btn-outline') + '" onclick="toggleExShuffle(\'' + esc(ex.id) + '\',\'options\')" title="Acak urutan opsi A/B/C/D pada soal PG &amp; PGK">' + (ex.shuffleOptions?'✓ Acak Opsi: ON':'Acak Opsi: OFF') + '</button>' +
             (ex.token ? '<span class="pill">Token: ' + esc(ex.token) + '</span>' : '') + '</div>' +
             '<h2 style="margin:0 0 6px">' + esc(ex.title) + '</h2>' +
             '<p class="muted" style="margin:0 0 8px"><strong>' + ex.questions.length + ' Soal</strong> (' + totalPts + ' Poin) · Durasi ' + ex.duration + ' mnt · KKTP ' + ex.kktp + '</p>' +
@@ -1335,13 +1371,18 @@ function renderBankSoal() {
             '<div style="background:#e4efea;border:1px solid #bcd0c8;border-radius:12px;padding:12px">' +
             '<div class="row" style="margin-bottom:8px"><strong style="font-size:12px;color:#3c5960;text-transform:uppercase">Daftar Butir Soal (' + ex.questions.length + ')</strong>' +
             (ex.questions.length > 3 ? '<button class="btn btn-outline btn-sm" onclick="toggleBankExpand(\'' + esc(ex.id) + '\')">' + (expanded ? 'Ringkas Daftar' : 'Lihat Semua ' + ex.questions.length + ' Soal') + '</button>' : '') + '</div>' +
-            shownQ.map((q, qi) => '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding:8px 10px;background:#f4f9f6;border:1px solid #bcd0c8;border-radius:8px;margin-bottom:6px">' +
-              '<div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:600;color:#162e35;line-height:1.55">' + (qi+1) + '. ' + renderRichText(q.question) + '</div>' +
-              '<div class="muted" style="font-size:11.5px;margin-top:3px"><strong>' + esc((TYPE_META[q.type||'pg']||TYPE_META.pg).short) + '</strong> · Bobot ' + (q.points||1) + ' · <span style="color:#1d6357;font-weight:700">' + esc(qKeySummary(q)) + '</span>' +
-              (q.imageUrl ? ' <span class="pill" style="background:#dcece6;color:#18484f;padding:1px 6px;font-size:10px">Gambar</span>' : '') +
-              (q.chart ? ' <span class="pill" style="background:#daece5;color:#14463e;padding:1px 6px;font-size:10px">Grafik</span>' : '') +
-              '</div></div>' +
-              '<button class="btn btn-outline btn-sm" onclick="startEditEx(\'' + esc(ex.id) + '\',\'bank\')">Edit</button></div>').join('') +
+            shownQ.map((q, qi) => {
+              const imgCnt = getQuestionImages(q).length;
+              const hasYt = Boolean(parseYoutubeUrl(q.youtubeUrl));
+              return '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding:8px 10px;background:#f4f9f6;border:1px solid #bcd0c8;border-radius:8px;margin-bottom:6px">' +
+                '<div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:600;color:#162e35;line-height:1.55">' + (qi+1) + '. ' + renderRichText(q.question) + '</div>' +
+                '<div class="muted" style="font-size:11.5px;margin-top:3px"><strong>' + esc((TYPE_META[q.type||'pg']||TYPE_META.pg).short) + '</strong> · Bobot ' + (q.points||1) + ' · <span style="color:#1d6357;font-weight:700">' + esc(qKeySummary(q)) + '</span>' +
+                (imgCnt ? ' <span class="pill" style="background:#dcece6;color:#18484f;padding:1px 6px;font-size:10px">' + (imgCnt > 1 ? imgCnt + ' Gambar' : 'Gambar') + '</span>' : '') +
+                (hasYt ? ' <span class="pill" style="background:#fee2e2;color:#991b1b;padding:1px 6px;font-size:10px">Video YT</span>' : '') +
+                (q.chart ? ' <span class="pill" style="background:#daece5;color:#14463e;padding:1px 6px;font-size:10px">Grafik</span>' : '') +
+                '</div></div>' +
+                '<button class="btn btn-outline btn-sm" onclick="startEditEx(\'' + esc(ex.id) + '\',\'bank\')">Edit</button></div>';
+            }).join('') +
             '</div></div>';
         }).join(''));
 }
@@ -1396,6 +1437,17 @@ window.toggleExStatus = async function(id) {
     }
   }
 };
+window.toggleExShuffle = async function(id, kind) {
+  const ex = DB.exams.find(e => e.id === id);
+  if (!ex || !isExamInScope(ex, effectiveStaff())) return;
+  if (kind === 'options') ex.shuffleOptions = !Boolean(ex.shuffleOptions);
+  else ex.shuffleQuestions = !Boolean(ex.shuffleQuestions);
+  saveStore(); clearCloudCache(ex.targetClass); render();
+  if (isGoogleCloudStaff() && window.FB_BRIDGE && window.FB_BRIDGE.updateExamShuffle) {
+    try { await window.FB_BRIDGE.updateExamShuffle(ex.id, Boolean(ex.shuffleQuestions), Boolean(ex.shuffleOptions)); }
+    catch (err) { alert('Gagal menyimpan pengaturan acak ke Firebase:\n' + (err && err.message ? err.message : String(err))); }
+  }
+};
 window.startEditEx = function(id, retView) { const ex=DB.exams.find(e=>e.id===id); if(ex && isExamInScope(ex, effectiveStaff())){ S.editExam=JSON.parse(JSON.stringify(ex)); S.editReturn = retView || 'bank'; S.editorDirty = false; S.view='editor'; saveStaffUiState(); syncParentUnloadGuard(); render(); } };
 window.deleteEx = async function(id) {
   const ex = DB.exams.find(e => e.id === id);
@@ -1443,6 +1495,10 @@ function renderEditor() {
     '<div class="field"><label>KKTP</label><input type="number" value="'+ex.kktp+'" oninput="S.editExam.kktp=parseInt(this.value,10)||75" /></div>' +
     '<div class="field"><label>Token (opsional)</label><input type="text" value="'+esc(ex.token)+'" oninput="S.editExam.token=this.value.toUpperCase()" placeholder="Kosongkan jika tanpa token" /></div>' +
     '</div>' + multiClsHtml +
+    '<div class="gap" style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px">' +
+    '<label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:13px;font-weight:600"><input type="checkbox" style="width:auto" ' + (ex.shuffleQuestions?'checked':'') + ' onchange="S.editExam.shuffleQuestions=this.checked;saveEditorDraft()" /> Acak Urutan Soal</label>' +
+    '<label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:13px;font-weight:600"><input type="checkbox" style="width:auto" ' + (ex.shuffleOptions?'checked':'') + ' onchange="S.editExam.shuffleOptions=this.checked;saveEditorDraft()" /> Acak Opsi Jawaban (PG &amp; PGK)</label>' +
+    '</div>' +
     '<div class="grid-2" style="margin-top:8px;padding-top:12px;border-top:1px solid #e2e8f0">' +
     '<div class="field"><label>Jadwal Mulai Dikerjakan (Opsional)</label><input type="datetime-local" value="'+esc(ex.scheduleStart||'')+'" oninput="S.editExam.scheduleStart=this.value" /></div>' +
     '<div class="field"><label>Jadwal Sampai Kapan / Batas Akhir (Opsional)</label><input type="datetime-local" value="'+esc(ex.scheduleEnd||'')+'" oninput="S.editExam.scheduleEnd=this.value" /></div>' +
@@ -1488,6 +1544,17 @@ function renderEditor() {
         '<button class="btn btn-outline btn-sm" onclick="addQChartRow('+qi+')">+ Tambah Data</button>' +
         '<div style="margin-top:8px">' + renderChartSvg(q.chart) + '</div></div>'
       ) : '';
+      const qImgs = getQuestionImages(q);
+      const ytParsed = parseYoutubeUrl(q.youtubeUrl);
+      const ytRaw = String(q.youtubeUrl || '').trim();
+      const imgsGalleryHtml = qImgs.length ? (
+        '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' +
+        qImgs.map((src, imgIdx) => '<div style="position:relative;display:inline-flex;flex-direction:column;align-items:center;gap:4px;padding:6px;background:#fff;border:1px solid #cbd5e1;border-radius:8px">' +
+          '<img src="' + esc(src) + '" alt="Gambar ' + (imgIdx + 1) + '" style="max-height:100px;max-width:160px;border-radius:6px;object-fit:contain" />' +
+          '<div class="gap" style="justify-content:space-between;width:100%"><span class="muted" style="font-size:10.5px">Gambar ' + (imgIdx + 1) + '</span><button type="button" class="btn btn-red btn-sm" style="padding:2px 7px;font-size:11px" onclick="removeQImage(' + qi + ',' + imgIdx + ')">Hapus</button></div>' +
+        '</div>').join('') +
+        '</div>'
+      ) : '';
       return '<div class="q-card"><div class="row" style="margin-bottom:8px"><div class="gap"><strong>Soal #'+(qi+1)+'</strong><span class="pill pill-amber">'+TYPE_META[q.type].label+'</span></div><div class="gap"><label style="font-size:12px">Bobot:</label><input type="number" style="width:66px" min="1" max="20" value="'+q.points+'" oninput="S.editExam.questions['+qi+'].points=parseInt(this.value,10)||1" /><button class="btn btn-red btn-sm" onclick="S.editExam.questions.splice('+qi+',1);saveEditorDraft();render()">Hapus</button></div></div>' +
         '<div class="field"><label>Pertanyaan (Mendukung Rumus Matematika <code>$...$</code> &amp; Huruf Arab)</label>' +
         '<div class="gap" style="margin-bottom:6px">' +
@@ -1502,12 +1569,91 @@ function renderEditor() {
         (hasRich ? '<div style="margin-top:6px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;font-size:13.5px"><div class="muted" style="font-size:10.5px;margin-bottom:4px">Pratinjau Siswa:</div>'+renderRichText(q.question)+'</div>' : '') +
         '</div>' +
         '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:10px">' +
-        '<div class="gap" style="margin-bottom:6px"><label class="btn btn-outline btn-sm" style="cursor:pointer">Upload Gambar<input type="file" accept="image/*" style="display:none" onchange="uploadOfflineImg('+qi+',this)" /></label>' +
-        '<input type="text" style="flex:1;min-width:160px" value="'+esc(q.imageUrl&&q.imageUrl.startsWith('data:')?'':(q.imageUrl||''))+'" placeholder="Atau tempel URL gambar (https://...)" oninput="S.editExam.questions['+qi+'].imageUrl=this.value" onchange="render()" />' +
+        '<div class="gap" style="margin-bottom:6px"><label class="btn btn-outline btn-sm" style="cursor:pointer">+ Upload Gambar (Bisa &gt;1)<input type="file" accept="image/*" multiple style="display:none" onchange="uploadOfflineImg('+qi+',this)" /></label>' +
+        '<input type="text" id="q-img-url-'+qi+'" style="flex:1;min-width:160px" value="" placeholder="Atau tempel URL gambar (https://...)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();addQImageUrl('+qi+');}" />' +
+        '<button type="button" class="btn btn-outline btn-sm" onclick="addQImageUrl('+qi+')">+ Tambah URL</button>' +
         '<button type="button" class="btn btn-outline btn-sm" onclick="toggleQChart('+qi+')">'+(q.chart?'Tutup Grafik':'+ Tambah Grafik')+'</button></div>' +
-        (q.imageUrl ? '<div class="gap" style="margin-top:6px"><img src="'+esc(q.imageUrl)+'" style="max-height:110px;border-radius:8px;border:1px solid #cbd5e1" /><button type="button" class="btn btn-red btn-sm" onclick="S.editExam.questions['+qi+'].imageUrl=\'\';saveEditorDraft();render()">Hapus Gambar</button></div>' : '') +
+        (qImgs.length ? '<div class="muted" style="font-size:11.5px">Terlampir <strong>' + qImgs.length + ' gambar</strong> (klik "+ Upload Gambar" lagi untuk menambah).</div>' : '') +
+        imgsGalleryHtml +
+        '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1">' +
+        '<div class="gap"><label style="margin:0;font-size:12px;font-weight:700;color:#334155">Video YouTube (Opsional):</label>' +
+        '<input type="text" style="flex:1;min-width:200px" value="'+esc(ytRaw)+'" placeholder="Tempel link YouTube (contoh: https://youtu.be/... atau https://www.youtube.com/watch?v=...)" oninput="setQYoutubeUrl('+qi+',this.value)" onchange="render()" />' +
+        (ytRaw ? '<button type="button" class="btn btn-red btn-sm" onclick="clearQYoutubeUrl('+qi+')">Hapus Video</button>' : '') +
+        '</div>' +
+        (ytRaw && !ytParsed ? '<div style="margin-top:4px;font-size:11.5px;color:#be123c;font-weight:600">Link YouTube belum valid. Gunakan link youtube.com/watch?v=..., youtu.be/..., atau youtube.com/shorts/...</div>' : '') +
+        (ytParsed ? '<div style="margin-top:8px">' + renderYoutubeEmbed(ytRaw, true) + '</div>' : '') +
+        '</div>' +
         chartBox + '</div>' + specific + '</div>';
     }).join('') + '</div>';
+}
+
+function getQuestionImages(q) {
+  if (!q) return [];
+  const list = [];
+  if (Array.isArray(q.imageUrls)) {
+    q.imageUrls.forEach(u => { const s = String(u || '').trim(); if (s && !list.includes(s)) list.push(s); });
+  }
+  const single = String(q.imageUrl || '').trim();
+  if (single && !list.includes(single)) list.unshift(single);
+  return list;
+}
+function syncQuestionImages(q, list) {
+  const clean = (Array.isArray(list) ? list : []).map(u => String(u || '').trim()).filter(Boolean);
+  q.imageUrls = clean;
+  q.imageUrl = clean[0] || '';
+}
+function renderQuestionImagesHtml(q) {
+  const imgs = getQuestionImages(q);
+  if (!imgs.length) return '';
+  if (imgs.length === 1) {
+    return '<div style="text-align:center;margin-bottom:14px"><img src="' + esc(imgs[0]) + '" alt="Gambar soal" style="max-height:280px;max-width:100%;border-radius:10px;border:1px solid #e2e8f0" /></div>';
+  }
+  return '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:14px">' +
+    imgs.map((src, idx) => '<div style="text-align:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:6px"><img src="' + esc(src) + '" alt="Gambar soal ' + (idx + 1) + '" style="max-height:240px;max-width:100%;border-radius:6px;display:block;margin:0 auto" /><div class="muted" style="font-size:11px;margin-top:4px">Gambar ' + (idx + 1) + '</div></div>').join('') +
+    '</div>';
+}
+function parseYoutubeUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let id = '';
+  let startSec = 0;
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : ('https://' + s));
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'youtu.be') {
+      id = (u.pathname.split('/').filter(Boolean)[0] || '');
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+      if (u.pathname === '/watch') id = u.searchParams.get('v') || '';
+      else {
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (['embed', 'shorts', 'live', 'v'].includes(parts[0]) && parts[1]) id = parts[1];
+      }
+    }
+    const tRaw = u.searchParams.get('t') || u.searchParams.get('start') || '';
+    if (tRaw) {
+      if (/^\d+$/.test(tRaw)) startSec = parseInt(tRaw, 10);
+      else {
+        const hm = tRaw.match(/(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i);
+        if (hm) startSec = (parseInt(hm[1] || '0', 10) * 3600) + (parseInt(hm[2] || '0', 10) * 60) + parseInt(hm[3] || '0', 10);
+      }
+    }
+  } catch (e) {
+    const m = s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?.*v=|embed\/|shorts\/|live\/))([a-zA-Z0-9_-]{11})/);
+    if (m) id = m[1];
+  }
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return null;
+  return { id, startSec: Math.max(0, Math.min(43200, startSec || 0)) };
+}
+function renderYoutubeEmbed(url, isPreview) {
+  const parsed = parseYoutubeUrl(url);
+  if (!parsed) return '';
+  const embedSrc = 'https://www.youtube-nocookie.com/embed/' + parsed.id + '?rel=0&modestbranding=1' + (parsed.startSec > 0 ? ('&start=' + parsed.startSec) : '');
+  return '<div style="margin-bottom:14px;max-width:' + (isPreview ? '460px' : '640px') + ';margin-left:auto;margin-right:auto">' +
+    '<div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:10px;border:1px solid #cbd5e1;background:#0f172a">' +
+    '<iframe class="yt-exam-iframe" src="' + embedSrc + '" title="Video Soal YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%"></iframe>' +
+    '</div>' +
+    (!isPreview ? '<div class="muted" style="font-size:11px;text-align:center;margin-top:4px">Simak video di atas untuk menjawab soal ini.</div>' : '') +
+    '</div>';
 }
 
 window.insertQSnippet = function(qi, snip) {
@@ -1517,16 +1663,59 @@ window.insertQSnippet = function(qi, snip) {
   render();
 };
 window.uploadOfflineImg = async function(qi, input) {
-  const file = input.files && input.files[0]; if (!file) return;
-  try {
-    const dataUrl = await compressOfflineImg(file, 720, 95000);
-    if (S.editExam && S.editExam.questions[qi]) {
-      S.editExam.questions[qi].imageUrl = dataUrl;
-      saveEditorDraft();
-      render();
-    }
-  } catch (e) { alert('Gagal memuat gambar.'); }
+  const files = Array.from(input.files || []);
+  if (!files.length) return;
+  const q = S.editExam && S.editExam.questions[qi];
+  if (!q) { input.value = ''; return; }
+  const imgs = getQuestionImages(q);
+  let failed = 0;
+  for (const file of files) {
+    try {
+      const dataUrl = await compressOfflineImg(file, 640, 75000);
+      imgs.push(dataUrl);
+    } catch (e) { failed++; }
+  }
+  syncQuestionImages(q, imgs);
+  saveEditorDraft();
+  render();
+  if (failed) alert(failed + ' gambar gagal dimuat.');
   input.value = '';
+};
+window.addQImageUrl = function(qi) {
+  const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
+  const el = document.getElementById('q-img-url-' + qi);
+  const url = (el && el.value || '').trim();
+  if (!url) return;
+  if (!/^(https?:\/\/|data:image\/)/i.test(url)) {
+    alert('Gunakan URL gambar yang diawali https:// atau http://');
+    return;
+  }
+  const imgs = getQuestionImages(q);
+  if (!imgs.includes(url)) imgs.push(url);
+  syncQuestionImages(q, imgs);
+  if (el) el.value = '';
+  saveEditorDraft();
+  render();
+};
+window.removeQImage = function(qi, imgIdx) {
+  const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
+  const imgs = getQuestionImages(q);
+  if (imgIdx < 0 || imgIdx >= imgs.length) return;
+  imgs.splice(imgIdx, 1);
+  syncQuestionImages(q, imgs);
+  saveEditorDraft();
+  render();
+};
+window.setQYoutubeUrl = function(qi, val) {
+  const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
+  q.youtubeUrl = String(val || '').trim();
+  saveEditorDraft();
+};
+window.clearQYoutubeUrl = function(qi) {
+  const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
+  q.youtubeUrl = '';
+  saveEditorDraft();
+  render();
 };
 window.toggleQChart = function(qi) {
   const q = S.editExam && S.editExam.questions[qi]; if (!q) return;
@@ -2326,6 +2515,7 @@ function saveExamDraft(immediateCloud) {
     tabSwitchCount: ses.tabSwitchCount || 0,
     qOrder: ses.qOrder,
     rightOrders: ses.rightOrders,
+    optionOrders: ses.optionOrders || {},
     startMs: ses.startMs,
     endMs: ses.endMs,
     updatedAt: Date.now()
@@ -3132,6 +3322,12 @@ function initBridge(cfg) {
           await bumpDataVersion();
         } catch (err) { handleFirestoreError(err, OperationType.UPDATE, 'exams/' + id); }
       },
+      async updateExamShuffle(id, shuffleQuestions, shuffleOptions) {
+        try {
+          await updateDoc(doc(db, 'exams', id), { shuffleQuestions: Boolean(shuffleQuestions), shuffleOptions: Boolean(shuffleOptions), updatedAt: serverTimestamp() });
+          await bumpDataVersion();
+        } catch (err) { handleFirestoreError(err, OperationType.UPDATE, 'exams/' + id); }
+      },
       async deleteExam(id) {
         try {
           await deleteDoc(doc(db, 'exams', id));
@@ -3265,6 +3461,7 @@ function initBridge(cfg) {
             tabSwitchCount: Number(draft.tabSwitchCount) || 0,
             qOrder: Array.isArray(draft.qOrder) ? draft.qOrder : [],
             rightOrders: draft.rightOrders || {},
+            optionOrders: draft.optionOrders || {},
             startMs: Number(draft.startMs) || Date.now(),
             endMs: Number(draft.endMs) || Date.now(),
             updatedAt: Number(draft.updatedAt) || Date.now()
