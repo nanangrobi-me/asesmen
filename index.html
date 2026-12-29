@@ -734,7 +734,7 @@ function renderHeader() {
   if (S.staffSession) {
     const st = S.staffSession;
     const items = [['student','Portal Siswa'],['dashboard','Dashboard'],['bank','Bank Soal'],['rekap','Rekap & Analisis']];
-    if (st.role === 'admin') items.push(['roster','Roster & PIN']);
+    if (st.role === 'admin') items.push(['roster','Roster & Akses']);
     else if (st.role === 'guru_kelas') items.push(['roster','Roster ' + st.assignedClass]);
     const roleTag = st.role === 'admin' ? 'Admin' : st.role === 'guru_kelas' ? 'Wali Kelas ' + st.assignedClass : 'Guru ' + (st.mapelCode || st.assignedSubject);
     nav.innerHTML = items.map(([id,lbl]) => {
@@ -795,9 +795,10 @@ window.openStaffLogin = function() {
 };
 
 function renderStudentPortal() {
-  const roster = DB.rosters.find(r => r.className === S.stuClass) || { className: S.stuClass, students: [], homeroomTeacherName:'' };
-  const stu = roster.students.find(x => x.id === S.stuId) || null;
-  const activeExams = DB.exams.filter(e => e.status === 'aktif' && e.targetClass === S.stuClass);
+  const curCls = String(S.stuClass || '6A').trim().toUpperCase();
+  const roster = DB.rosters.find(r => String(r.className || '').trim().toUpperCase() === curCls) || { className: S.stuClass, students: [], homeroomTeacherName:'' };
+  const stu = (roster.students || []).find(x => x.id === S.stuId) || null;
+  const activeExams = DB.exams.filter(e => e.status === 'aktif' && String(e.targetClass || '').trim().toUpperCase() === curCls);
   const subMap = getLocalSubmittedMap();
   const pendingList = getPendingSubmits();
 
@@ -812,6 +813,7 @@ function renderStudentPortal() {
     '<div class="field"><label>2. Pilih Nama Siswa</label><select onchange="S.stuId=this.value;render()"><option value="">-- Pilih Nama Anda --</option>' +
     roster.students.map(s => '<option value="' + esc(s.id) + '"' + (S.stuId===s.id?' selected':'') + '>' + esc(s.name) + '</option>').join('') +
     '</select></div>' +
+    (roster.students.length === 0 ? '<p class="muted" style="color:#b45309;font-size:12px;margin:4px 0 6px">Belum ada daftar siswa Kelas ' + esc(S.stuClass) + ' di server. Admin/Wali Kelas silakan login Google lalu simpan Roster.</p>' : '') +
     (roster.homeroomTeacherName ? '<p class="muted">Wali Kelas: <strong>' + esc(roster.homeroomTeacherName) + '</strong></p>' : '') +
     '</div>' +
     '<div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">Asesmen Aktif Kelas ' + esc(S.stuClass) + '</h2><button class="btn btn-outline btn-sm" onclick="cloudLoadStudentClass(S.stuClass, true)">Segarkan</button></div>' +
@@ -1175,7 +1177,11 @@ window.saveScheduleModal = async function() {
     ex.scheduleStart = m.start || '';
     ex.scheduleEnd = m.end || '';
     saveStore();
-    if (isGoogleCloudStaff()) await window.FB_BRIDGE.updateExamSchedule(ex.id, ex.scheduleStart, ex.scheduleEnd);
+    clearCloudCache(ex.targetClass);
+    if (isGoogleCloudStaff()) {
+      try { await window.FB_BRIDGE.updateExamSchedule(ex.id, ex.scheduleStart, ex.scheduleEnd); }
+      catch (err) { alert('Gagal menyimpan jadwal ke Firebase:\n' + (err && err.message ? err.message : String(err))); }
+    }
   }
   S.modal = null; render();
 };
@@ -1198,8 +1204,11 @@ window.toggleExStatus = async function(id) {
   const ex = DB.exams.find(e => e.id === id);
   if (ex && isExamInScope(ex, effectiveStaff())) {
     ex.status = ex.status === 'aktif' ? 'nonaktif' : 'aktif';
-    saveStore(); render();
-    if (isGoogleCloudStaff()) await window.FB_BRIDGE.updateExamStatus(ex.id, ex.status);
+    saveStore(); clearCloudCache(ex.targetClass); render();
+    if (isGoogleCloudStaff()) {
+      try { await window.FB_BRIDGE.updateExamStatus(ex.id, ex.status); }
+      catch (err) { alert('Gagal mengubah status di Firebase:\n' + (err && err.message ? err.message : String(err))); }
+    }
   }
 };
 window.startEditEx = function(id, retView) { const ex=DB.exams.find(e=>e.id===id); if(ex && isExamInScope(ex, effectiveStaff())){ S.editExam=JSON.parse(JSON.stringify(ex)); S.editReturn = retView || 'bank'; S.view='editor'; render(); } };
@@ -1207,8 +1216,11 @@ window.deleteEx = async function(id) {
   const ex = DB.exams.find(e => e.id === id);
   if (ex && isExamInScope(ex, effectiveStaff()) && confirm('Hapus paket soal ini?')) {
     DB.exams = DB.exams.filter(e => e.id !== id);
-    saveStore(); render();
-    if (isGoogleCloudStaff()) await window.FB_BRIDGE.deleteExam(id);
+    saveStore(); clearCloudCache(ex.targetClass); render();
+    if (isGoogleCloudStaff()) {
+      try { await window.FB_BRIDGE.deleteExam(id); }
+      catch (err) { alert('Gagal menghapus paket di Firebase:\n' + (err && err.message ? err.message : String(err))); }
+    }
   }
 };
 
@@ -1253,7 +1265,7 @@ function renderEditor() {
     '</div>' +
     '<div class="card"><h2>Import Soal Word (.docx) atau Tempel Teks TKA</h2><div class="gap" style="margin-bottom:10px">' +
     '<input type="file" accept=".docx" onchange="importDocxFile(this)" style="max-width:290px" />' +
-    '<button class="btn btn-outline btn-sm" onclick="S.modal={type:\'paste\'};renderModal()">Tempel Teks Soal (Offline)</button>' +
+    '<button class="btn btn-outline btn-sm" onclick="S.modal={type:\'paste\'};renderModal()">Tempel Teks Soal</button>' +
     '</div><p class="muted" style="margin:0">Mendukung gambar otomatis dari Word, <code>Gambar: URL</code>, <code>Grafik: bar | Judul | A=10, B=20</code>, Matematika <code>$\\frac{1}{2}$</code>, Huruf Arab <code>[AR]...[/AR]</code>, dan tag <code>[PG]</code>, <code>[PGK]</code>, <code>[BS]</code>, <code>[JODOH]</code>, <code>[ISIAN]</code>, <code>[URAIAN]</code>.</p></div>' +
     '<div class="card"><div class="row" style="margin-bottom:12px"><h2>Daftar Butir Soal (' + ex.questions.length + ')</h2><div class="gap">' +
     ALL_TYPES.map(t => '<button class="btn btn-outline btn-sm" onclick="S.editExam.questions.push(makeBlankQuestion(\''+t+'\',S.editExam.questions.length+1));render()">+ ' + TYPE_META[t].short + '</button>').join('') +
@@ -1349,7 +1361,7 @@ window.delQChartRow = function(qi, di) {
 
 window.importDocxFile = async function(input) {
   const file = input.files && input.files[0]; if (!file) return;
-  if (!window.mammoth) { alert('Fitur baca .docx memerlukan koneksi internet untuk memuat Mammoth.js, atau gunakan tombol "Tempel Teks Soal (Offline)".'); return; }
+  if (!window.mammoth) { alert('Fitur baca .docx memerlukan koneksi internet untuk memuat Mammoth.js, atau gunakan tombol "Tempel Teks Soal".'); return; }
   const buf = await file.arrayBuffer();
   let rawText = '';
   const imgs = [];
@@ -1438,10 +1450,19 @@ window.saveEditorExam = async function() {
     toSync.push({ data: clean, isNew: false });
   }
   saveStore();
+  clearCloudCache(null);
   if (isGoogleCloudStaff()) {
-    for (const item of toSync) {
-      await window.FB_BRIDGE.saveExam(item.data, item.isNew);
+    try {
+      for (const item of toSync) {
+        await window.FB_BRIDGE.saveExam(item.data, item.isNew);
+      }
+    } catch (err) {
+      alert('Gagal menyimpan paket soal ke Firebase Cloud:\n' + (err && err.message ? err.message : String(err)));
+      return;
     }
+  } else {
+    alert('Silakan login menggunakan akun Google terlebih dahulu agar paket soal tersimpan online ke Firebase.');
+    return;
   }
   S.view = S.editReturn || 'bank'; render();
 };
@@ -1849,17 +1870,30 @@ function renderRosterView() {
     '<div class="field"><label>Nama Wali Kelas</label><input id="r-wali" type="text" value="'+esc(roster.homeroomTeacherName)+'" /></div>' +
     '<div class="field"><label>NIP Wali Kelas</label><input id="r-nip" type="text" value="'+esc(roster.homeroomTeacherNip)+'" /></div></div>' +
     '<div class="field"><label>Daftar Nama Siswa (1 baris = 1 siswa)</label><textarea id="r-names" rows="10">'+esc(namesTxt)+'</textarea></div>' +
-    '<button class="btn btn-primary" onclick="saveRosterForm()">Simpan Roster Kelas ' + esc(S.rosterClass) + '</button></div>' + cloudAccessHtml + pinHtml;
+    '<button class="btn btn-primary" onclick="saveRosterForm()">Simpan Roster Kelas ' + esc(S.rosterClass) + '</button></div>' + cloudAccessHtml;
 }
 window.saveRosterForm = async function() {
-  const wali = document.getElementById('r-wali').value.trim();
-  const nip = document.getElementById('r-nip').value.trim();
-  const lines = document.getElementById('r-names').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0, 60);
-  const next = { className: S.rosterClass, homeroomTeacherName: wali, homeroomTeacherNip: nip, students: lines.map((name,i)=>({ id:'stu_'+S.rosterClass+'_'+String(i+1).padStart(3,'0'), name })) };
-  DB.rosters = DB.rosters.filter(r => r.className !== S.rosterClass);
-  DB.rosters.push(next); saveStore();
-  if (isGoogleCloudStaff()) await window.FB_BRIDGE.saveRoster(next);
-  alert('Roster Kelas ' + S.rosterClass + ' berhasil disimpan (' + lines.length + ' siswa).'); render();
+  if (!isGoogleCloudStaff()) {
+    alert('Koneksi Firebase / login Google belum aktif. Silakan masuk dengan akun Google terlebih dahulu agar Roster tersimpan online.');
+    return;
+  }
+  const wali = (document.getElementById('r-wali').value || '').trim();
+  const nip = (document.getElementById('r-nip').value || '').trim();
+  const lines = (document.getElementById('r-names').value || '').split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0, 60);
+  const cls = S.rosterClass;
+  const next = { className: cls, homeroomTeacherName: wali, homeroomTeacherNip: nip, students: lines.map((name,i)=>({ id:'stu_'+cls+'_'+String(i+1).padStart(3,'0'), name })) };
+  try {
+    await window.FB_BRIDGE.saveRoster(next);
+    DB.rosters = DB.rosters.filter(r => r.className !== cls);
+    DB.rosters.push(next);
+    saveStore();
+    clearCloudCache(cls);
+    alert('Roster Kelas ' + cls + ' berhasil disimpan online ke Firebase Cloud (' + lines.length + ' siswa).');
+  } catch (err) {
+    const detail = err && err.message ? err.message : String(err);
+    alert('Gagal menyimpan Roster Kelas ' + cls + ' ke Firebase Cloud:\n' + detail);
+  }
+  render();
 };
 window.savePinSettings = async function() {
   if (!S.staffSession || S.staffSession.role !== 'admin') return;
@@ -1885,32 +1919,19 @@ function renderModal() {
   if (!S.modal) { root.innerHTML = ''; return; }
   if (S.modal.type === 'login') {
     const m = S.modal;
-    const rt = m.roleTab || 'admin';
-    const selC = m.selClass || SEED.classes[0] || '6A';
-    const selM = m.selMapel || (SEED.mapelTeachers[0] ? SEED.mapelTeachers[0].subject : 'PJOK');
-    root.innerHTML = '<div class="modal-bg"><div class="modal" style="max-width:480px">' +
+    root.innerHTML = '<div class="modal-bg"><div class="modal" style="max-width:460px">' +
       '<h2>Portal Login Staf &amp; Guru</h2>' +
-      '<div class="q-card" style="background:#e8f3ef;border-color:#96c2b6;margin-bottom:12px">' +
-      '<strong style="display:block;margin-bottom:4px">Login Cloud Firebase (Disarankan)</strong>' +
-      '<p class="muted" style="margin:0 0 8px;font-size:12px">Masuk dengan akun Google terdaftar untuk menyinkronkan soal, jadwal, roster, dan nilai lintas perangkat.</p>' +
+      '<div class="q-card" style="background:#e8f3ef;border-color:#96c2b6;margin-bottom:14px">' +
+      '<strong style="display:block;margin-bottom:4px">Login Online Firebase Cloud</strong>' +
+      '<p class="muted" style="margin:0 0 12px;font-size:12.5px">Masuk dengan akun Google Admin, Wali Kelas, atau Guru Mapel yang terdaftar agar semua soal, jadwal, roster siswa, dan nilai tersimpan online lintas perangkat.</p>' +
       '<button class="btn btn-green" style="width:100%" onclick="doGoogleStaffLogin()">Masuk dengan Google</button>' +
       '</div>' +
-      '<p class="muted" style="margin:0 0 8px;font-size:12px">Atau gunakan PIN lokal (mode cadangan offline):</p>' +
-      '<div class="grid-3" style="margin-bottom:14px">' +
-      '<button class="btn ' + (rt==='admin'?'btn-primary':'btn-outline') + '" onclick="S.modal.roleTab=\'admin\';S.modal.err=\'\';renderModal()">Admin (Semua)</button>' +
-      '<button class="btn ' + (rt==='kelas'?'btn-primary':'btn-outline') + '" onclick="S.modal.roleTab=\'kelas\';S.modal.err=\'\';renderModal()">Wali Kelas</button>' +
-      '<button class="btn ' + (rt==='mapel'?'btn-primary':'btn-outline') + '" onclick="S.modal.roleTab=\'mapel\';S.modal.err=\'\';renderModal()">Guru Mapel</button>' +
-      '</div>' +
-      (rt === 'admin' ? '<div class="q-card" style="background:#f8fafc;margin-bottom:12px"><strong>Admin / Panitia SAS</strong><p class="muted" style="margin:4px 0 0">Memantau dan mengelola seluruh kelas (3A–6B), seluruh mapel, roster siswa, serta pengaturan PIN.</p></div>' : '') +
-      (rt === 'kelas' ? '<div class="field"><label>Pilih Kelas yang Diampu</label><select onchange="S.modal.selClass=this.value;S.modal.err=\'\';renderModal()">' + SEED.classes.map(c=>'<option value="'+c+'"'+(selC===c?' selected':'')+'>Wali Kelas '+c+'</option>').join('') + '</select></div>' : '') +
-      (rt === 'mapel' ? '<div class="field"><label>Pilih Mata Pelajaran</label><select onchange="S.modal.selMapel=this.value;S.modal.err=\'\';renderModal()">' + SEED.mapelTeachers.map(x=>'<option value="'+esc(x.subject)+'"'+(selM===x.subject?' selected':'')+'>'+esc(x.code)+' — '+esc(x.subject)+'</option>').join('') + '</select></div>' : '') +
-      '<div class="field"><label>Masukkan PIN Login</label><input id="pin-in" type="password" value="" placeholder="Ketik PIN login..." onkeydown="if(event.key===\'Enter\') doPinLogin()" /></div>' +
-      (m.err?'<p style="color:#be123c;font-size:12px;font-weight:700">'+esc(m.err)+'</p>':'') +
-      '<div class="row"><button class="btn btn-outline" onclick="S.modal=null;renderModal()">Batal</button><button class="btn btn-primary" onclick="doPinLogin()">Masuk dengan PIN</button></div></div></div>';
+      (m.err?'<p style="color:#be123c;font-size:12px;font-weight:700;margin:0 0 12px">'+esc(m.err)+'</p>':'') +
+      '<div class="row" style="justify-content:flex-end"><button class="btn btn-outline" onclick="S.modal=null;renderModal()">Batal</button></div></div></div>';
   } else if (S.modal.type === 'alert') {
     root.innerHTML = '<div class="modal-bg"><div class="modal" style="max-width:440px"><h2>'+esc(S.modal.title)+'</h2><p style="white-space:pre-line">'+esc(S.modal.msg)+'</p><button class="btn btn-primary" onclick="S.modal=null;renderModal()">Tutup</button></div></div>';
   } else if (S.modal.type === 'paste') {
-    root.innerHTML = '<div class="modal-bg"><div class="modal"><h2>Tempel Teks Soal Format TKA</h2><p class="muted">Tempel soal dari Word/Notepad langsung di sini (jalan 100% offline).</p>' +
+    root.innerHTML = '<div class="modal-bg"><div class="modal"><h2>Tempel Teks Soal Format TKA</h2><p class="muted">Tempel soal dari Word/Notepad langsung di sini.</p>' +
       '<textarea id="paste-src" rows="12" placeholder="1. [PG] ...&#10;A. ..."></textarea>' +
       '<div class="row" style="margin-top:10px"><button class="btn btn-outline" onclick="S.modal=null;renderModal()">Batal</button><button class="btn btn-primary" onclick="applyPasteTka()">Ekstrak Soal</button></div></div></div>';
   } else if (S.modal.type === 'review') {
@@ -1953,45 +1974,7 @@ function renderModal() {
   }
 }
 window.doPinLogin = function() {
-  const m = S.modal; if (!m || m.type !== 'login') return;
-  const v = (document.getElementById('pin-in').value || '').trim().toLowerCase();
-  const rt = m.roleTab || 'admin';
-  if (rt === 'admin') {
-    if (v === String(DB.pins.admin || '123456').trim().toLowerCase()) {
-      S.staffSession = { role:'admin', assignedClass:'', assignedSubject:'', mapelCode:'', label:'Admin / Panitia SAS (Semua Kelas & Mapel)' };
-      S.adminScope = { type:'all', value:'' };
-      S.rekapClass = 'all';
-      S.analysisExamId = '';
-      S.view = 'dashboard'; S.modal = null; render(); return;
-    }
-    m.err = 'PIN Admin tidak sesuai.'; renderModal(); return;
-  }
-  if (rt === 'kelas') {
-    const cls = m.selClass || SEED.classes[0] || '6A';
-    const expected = String((DB.pins.kelas||{})[cls] || (cls.toLowerCase()+'123')).trim().toLowerCase();
-    if (v === expected) {
-      S.staffSession = { role:'guru_kelas', assignedClass:cls, assignedSubject:'', mapelCode:'', label:'Wali Kelas ' + cls };
-      S.adminScope = { type:'all', value:'' };
-      S.rekapClass = cls;
-      S.rosterClass = cls;
-      S.analysisExamId = '';
-      S.view = 'dashboard'; S.modal = null; render(); return;
-    }
-    m.err = 'PIN Wali Kelas ' + cls + ' tidak sesuai.'; renderModal(); return;
-  }
-  if (rt === 'mapel') {
-    const subj = m.selMapel || 'PJOK';
-    const mObj = SEED.mapelTeachers.find(x => x.subject === subj) || { code:'MAPEL', subject:subj };
-    const expected = String((DB.pins.mapel||{})[subj] || (mObj.code.toLowerCase()+'123')).trim().toLowerCase();
-    if (v === expected) {
-      S.staffSession = { role:'guru_mapel', assignedClass:'', assignedSubject:subj, mapelCode:mObj.code, label:'Guru Mapel ' + mObj.code + ' — ' + subj };
-      S.adminScope = { type:'all', value:'' };
-      S.rekapClass = 'all';
-      S.analysisExamId = '';
-      S.view = 'dashboard'; S.modal = null; render(); return;
-    }
-    m.err = 'PIN Guru Mapel ' + mObj.code + ' tidak sesuai.'; renderModal(); return;
-  }
+  if (S.modal) { S.modal.err = 'Mode online aktif. Silakan masuk menggunakan tombol "Masuk dengan Google".'; renderModal(); }
 };
 window.applyPasteTka = function() {
   const raw = document.getElementById('paste-src').value;
@@ -2076,6 +2059,14 @@ window.retryPendingSubmits = async function() {
   alert(okCnt + ' jawaban berhasil dikirim ke server.' + (remain.length ? ' ' + remain.length + ' masih menunggu koneksi.' : ''));
   render();
 };
+function clearCloudCache(cls) {
+  try {
+    if (!cls) { localStorage.removeItem(CLOUD_CACHE_KEY); return; }
+    const cache = JSON.parse(localStorage.getItem(CLOUD_CACHE_KEY) || '{}') || {};
+    delete cache[cls];
+    localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(cache));
+  } catch (e) {}
+}
 window.onStudentClassChange = function(cls) {
   S.stuClass = cls; S.stuId = ''; render();
   window.cloudLoadStudentClass(cls, false);
@@ -2086,10 +2077,9 @@ window.cloudLoadStudentClass = async function(cls, force) {
     const cache = JSON.parse(localStorage.getItem(CLOUD_CACHE_KEY) || '{}') || {};
     const entry = cache[cls];
     const now = Date.now();
-    if (!force && entry && (now - entry.ts < CACHE_TTL_MS)) {
-      if (entry.roster) {
-        DB.rosters = DB.rosters.filter(r => r.className !== cls).concat([entry.roster]);
-      }
+    // Hanya gunakan cache jika data roster benar-benar ada (jangan cache kosong selama 5 menit)
+    if (!force && entry && entry.roster && (now - entry.ts < CACHE_TTL_MS)) {
+      DB.rosters = DB.rosters.filter(r => r.className !== cls).concat([entry.roster]);
       if (Array.isArray(entry.exams)) {
         const others = DB.exams.filter(e => e.targetClass !== cls);
         DB.exams = others.concat(entry.exams);
@@ -2099,20 +2089,20 @@ window.cloudLoadStudentClass = async function(cls, force) {
     const data = await window.FB_BRIDGE.fetchStudentClassData(cls);
     if (data.roster) {
       DB.rosters = DB.rosters.filter(r => r.className !== cls).concat([data.roster]);
+      cache[cls] = { ts: now, roster: data.roster, exams: data.exams };
+      localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(cache));
     }
     if (Array.isArray(data.exams)) {
       const others = DB.exams.filter(e => e.targetClass !== cls);
       DB.exams = others.concat(data.exams);
     }
     saveStore();
-    cache[cls] = { ts: now, roster: data.roster, exams: data.exams };
-    localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(cache));
     render();
   } catch (e) {}
 };
 window.doGoogleStaffLogin = async function() {
   if (!window.FB_BRIDGE || !window.FB_BRIDGE.ready) {
-    if (S.modal) { S.modal.err = 'Firebase belum siap. Coba lagi sebentar atau gunakan PIN lokal.'; renderModal(); }
+    if (S.modal) { S.modal.err = 'Koneksi Firebase belum siap. Pastikan internet aktif dan konfigurasi Firebase sudah benar, lalu coba lagi.'; renderModal(); }
     return;
   }
   const out = await window.FB_BRIDGE.signInStaffGoogle();
@@ -2143,6 +2133,7 @@ window.cloudRefreshStaffData = async function() {
     }
     if (out.pins) { DB.pins = out.pins; DB.pin = out.pins.admin; }
     saveStore();
+    clearCloudCache(null);
     render();
   }
 };
@@ -2151,6 +2142,7 @@ window.seedInitialDataToCloud = async function() {
   if (!confirm('Unggah roster kelas 3A–6B, paket soal saat ini, konfigurasi sekolah, dan PIN ke Firebase Firestore?')) return;
   const ok = await window.FB_BRIDGE.seedInitial(DB);
   if (ok) {
+    clearCloudCache(null);
     alert('Data awal berhasil diunggah ke Firebase Firestore.');
     await window.cloudRefreshStaffData();
   }
@@ -2205,7 +2197,7 @@ import {
 
 // Konfigurasi publik Firebase Web (bisa diganti dengan proyek Firebase Spark Anda sendiri saat deploy GitHub Pages / Blogger)
 const DEFAULT_FIREBASE_CONFIG = {
-  projectId: "asesmen-241db",
+ projectId: "asesmen-241db",
   appId: "1:934265170740:web:85d3f25d25354bc2afd361",
   apiKey: "AIzaSyC3mv3Y8ioIdO8IXwAxpDZqpmyoLYN9cwE",
   authDomain: "asesmen-241db.firebaseapp.com",
@@ -2400,7 +2392,14 @@ function initBridge(cfg) {
           }
           return { ok: true, session: { role:'guru_mapel', assignedClass:'', assignedSubject:sd.assignedSubject, mapelCode:sd.mapelCode || '', email:user.email, label:'Guru Mapel ' + (sd.mapelCode || sd.assignedSubject) + ' — ' + sd.assignedSubject } };
         } catch (err) {
-          return { ok: false, message: err && err.message ? err.message : 'Login Google dibatalkan.' };
+          const rawMsg = err && err.message ? err.message : '';
+          if (rawMsg.includes('unauthorized-domain')) {
+            return { ok: false, message: 'Domain situs ini (' + window.location.hostname + ') belum diizinkan di Firebase Authentication → Settings → Authorized domains.' };
+          }
+          if (rawMsg.includes('popup-blocked')) {
+            return { ok: false, message: 'Popup login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.' };
+          }
+          return { ok: false, message: rawMsg || 'Login Google dibatalkan.' };
         }
       },
 
@@ -2611,7 +2610,7 @@ function initBridge(cfg) {
       window.cloudLoadStudentClass(S.stuClass, false);
     }
   } catch (e) {
-    console.warn('Mode offline lokal aktif:', e);
+    console.error('Gagal menghubungkan Firebase:', e);
   }
 }
 
