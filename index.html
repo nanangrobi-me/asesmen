@@ -1888,11 +1888,6 @@ function renderModal() {
     const rt = m.roleTab || 'admin';
     const selC = m.selClass || SEED.classes[0] || '6A';
     const selM = m.selMapel || (SEED.mapelTeachers[0] ? SEED.mapelTeachers[0].subject : 'PJOK');
-    const mObj = SEED.mapelTeachers.find(x => x.subject === selM) || SEED.mapelTeachers[0];
-    const defPins = makeDefaultPins();
-    const defPin = rt === 'admin' ? defPins.admin : rt === 'kelas' ? defPins.kelas[selC] : defPins.mapel[selM];
-    const curPin = rt === 'admin' ? DB.pins.admin : rt === 'kelas' ? ((DB.pins.kelas||{})[selC] || defPin) : ((DB.pins.mapel||{})[selM] || defPin);
-    const isDefaultPin = String(curPin || '').trim().toLowerCase() === String(defPin || '').trim().toLowerCase();
     root.innerHTML = '<div class="modal-bg"><div class="modal" style="max-width:480px">' +
       '<h2>Portal Login Staf &amp; Guru</h2>' +
       '<div class="q-card" style="background:#e8f3ef;border-color:#96c2b6;margin-bottom:12px">' +
@@ -1909,8 +1904,7 @@ function renderModal() {
       (rt === 'admin' ? '<div class="q-card" style="background:#f8fafc;margin-bottom:12px"><strong>Admin / Panitia SAS</strong><p class="muted" style="margin:4px 0 0">Memantau dan mengelola seluruh kelas (3A–6B), seluruh mapel, roster siswa, serta pengaturan PIN.</p></div>' : '') +
       (rt === 'kelas' ? '<div class="field"><label>Pilih Kelas yang Diampu</label><select onchange="S.modal.selClass=this.value;S.modal.err=\'\';renderModal()">' + SEED.classes.map(c=>'<option value="'+c+'"'+(selC===c?' selected':'')+'>Wali Kelas '+c+'</option>').join('') + '</select></div>' : '') +
       (rt === 'mapel' ? '<div class="field"><label>Pilih Mata Pelajaran</label><select onchange="S.modal.selMapel=this.value;S.modal.err=\'\';renderModal()">' + SEED.mapelTeachers.map(x=>'<option value="'+esc(x.subject)+'"'+(selM===x.subject?' selected':'')+'>'+esc(x.code)+' — '+esc(x.subject)+'</option>').join('') + '</select></div>' : '') +
-      '<div class="field"><label>Masukkan PIN Login</label><input id="pin-in" type="password" value="" placeholder="Ketik PIN login..." onkeydown="if(event.key===\'Enter\') doPinLogin()" />' +
-      '<div class="muted" style="font-size:11.5px;margin-top:4px">' + (isDefaultPin ? 'PIN bawaan: <code>' + esc(defPin) + '</code> (dapat diubah Admin di menu Roster &amp; PIN)' : 'PIN khusus telah diatur oleh Admin.') + '</div></div>' +
+      '<div class="field"><label>Masukkan PIN Login</label><input id="pin-in" type="password" value="" placeholder="Ketik PIN login..." onkeydown="if(event.key===\'Enter\') doPinLogin()" /></div>' +
       (m.err?'<p style="color:#be123c;font-size:12px;font-weight:700">'+esc(m.err)+'</p>':'') +
       '<div class="row"><button class="btn btn-outline" onclick="S.modal=null;renderModal()">Batal</button><button class="btn btn-primary" onclick="doPinLogin()">Masuk dengan PIN</button></div></div></div>';
   } else if (S.modal.type === 'alert') {
